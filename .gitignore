@@ -1,0 +1,14 @@
+# Build artifacts
+build/
+*.o
+*.d
+
+# Runtime files and logs
+logs/
+runtime/
+*.log
+
+# Editor and OS files
+.DS_Store
+.vscode/
+.idea/
