@@ -1,25 +1,25 @@
-#include <stdio.h>
-#include <string.h>
+#include "config.h"
 
-static void print_usage(const char *program_name)
-{
-    printf("Usage: %s [--help]\n", program_name);
-    printf("Fast Food Restaurant Simulation\n");
-}
+#include <stdlib.h>
 
 int main(int argc, char *argv[])
 {
-    if (argc == 1) {
-        printf("Fast Food Restaurant Simulation\n");
-        printf("Use --help to display available options.\n");
-        return 0;
+    RestaurantConfig config;
+    ConfigParseResult parse_result;
+
+    config_set_defaults(&config);
+
+    parse_result = config_parse_arguments(&config, argc, argv);
+
+    if (parse_result == CONFIG_PARSE_HELP_REQUESTED) {
+        return EXIT_SUCCESS;
     }
 
-    if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        print_usage(argv[0]);
-        return 0;
+    if (parse_result == CONFIG_PARSE_ERROR) {
+        return EXIT_FAILURE;
     }
 
-    fprintf(stderr, "Unknown option. Use --help for usage information.\n");
-    return 1;
+    config_print(&config);
+
+    return EXIT_SUCCESS;
 }
