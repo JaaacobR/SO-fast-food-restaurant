@@ -7,12 +7,17 @@ enum {
     MENU_ITEM_COUNT = MEAL_COUNT + DRINK_COUNT
 };
 
+typedef enum {
+    SIMULATION_MODE_TEST = 0
+} SimulationMode;
+
 typedef struct {
     int open_hour;
     int close_hour;
     int max_customers;
     int client_count;
     unsigned int random_seed;
+    SimulationMode simulation_mode;
     int price_cents[MENU_ITEM_COUNT];
     int container_capacity[MENU_ITEM_COUNT];
 } RestaurantConfig;
@@ -30,6 +35,8 @@ ConfigParseResult config_parse_arguments(
     int argc,
     char *argv[]
 );
+
+const char *config_simulation_mode_name(SimulationMode mode);
 
 void config_print(const RestaurantConfig *config);
 

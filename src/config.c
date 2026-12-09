@@ -35,6 +35,7 @@ static void print_usage(const char *program_name)
     printf("\n");
     printf("Opcje:\n");
     printf("  --help                         Wyświetla tę pomoc.\n");
+    printf("  --mode TRYB                   Ustawia tryb symulacji: test.\n");
     printf("  --open-hour GODZINA            Godzina otwarcia, od 0 do 23.\n");
     printf("  --close-hour GODZINA           Godzina zamknięcia, od 1 do 24.\n");
     printf("  --capacity LICZBA              Maksymalna liczba klientów w lokalu, od 1 do 200.\n");
@@ -58,7 +59,8 @@ static int parse_bounded_int(
     char *end = NULL;
     long value;
 
-    if (text == NULL || *text == '\0' || isspace((unsigned char)text[0])) {
+    if (text == NULL || *text == '\0' ||
+        isspace((unsigned char)text[0])) {
         return 0;
     }
 
@@ -82,7 +84,9 @@ static int parse_seed(const char *text, unsigned int *result)
     char *end = NULL;
     unsigned long value;
 
-    if (text == NULL || *text == '\0' || text[0] == '-') {
+    if (text == NULL || *text == '\0' ||
+        text[0] == '-' ||
+        isspace((unsigned char)text[0])) {
         return 0;
     }
 
@@ -108,18 +112,19 @@ static int parse_price_cents(const char *text, int *result)
     int fractional = 0;
     int fractional_digits = 0;
     int cents;
+    size_t whole_digits = 0;
 
     if (text == NULL || *text == '\0') {
         return 0;
     }
 
     while (isdigit((unsigned char)*cursor)) {
-        whole = whole * 10 + (*cursor - '0');
-
-        if (whole > 999) {
+        if (whole_digits >= 3) {
             return 0;
         }
 
+        whole = whole * 10 + (*cursor - '0');
+        whole_digits++;
         cursor++;
     }
 
@@ -178,7 +183,7 @@ static int menu_item_index(const char *name)
 
 static int container_index(const char *name)
 {
-    if (strlen(name) != 2 || name[0] != 'P') {
+    if (name == NULL || strlen(name) != 2 || name[0] != 'P') {
         return -1;
     }
 
@@ -217,7 +222,8 @@ static void print_invalid_value(
 {
     fprintf(
         stderr,
-        "Błąd konfiguracji: nieprawidłowa wartość '%s' dla opcji %s. Oczekiwano: %s.\n",
+        "Błąd konfiguracji: nieprawidłowa wartość '%s' dla opcji %s. "
+        "Oczekiwano: %s.\n",
         value,
         option,
         expected
@@ -233,10 +239,12 @@ void config_set_defaults(RestaurantConfig *config)
     config->max_customers = 30;
     config->client_count = 100;
     config->random_seed = 12345U;
+    config->simulation_mode = SIMULATION_MODE_TEST;
 
     for (index = 0; index < MENU_ITEM_COUNT; index++) {
         config->price_cents[index] = DEFAULT_PRICES[index];
-        config->container_capacity[index] = DEFAULT_CONTAINER_CAPACITIES[index];
+        config->container_capacity[index] =
+            DEFAULT_CONTAINER_CAPACITIES[index];
     }
 }
 
@@ -257,6 +265,26 @@ ConfigParseResult config_parse_arguments(
             return CONFIG_PARSE_HELP_REQUESTED;
         }
 
+        if (strcmp(option, "--mode") == 0) {
+            value = next_option_value(argc, argv, &index, option);
+
+            if (value == NULL) {
+                return CONFIG_PARSE_ERROR;
+            }
+
+            if (strcmp(value, "test") != 0) {
+                print_invalid_value(
+                    option,
+                    value,
+                    "wartość test"
+                );
+                return CONFIG_PARSE_ERROR;
+            }
+
+            config->simulation_mode = SIMULATION_MODE_TEST;
+            continue;
+        }
+
         if (strcmp(option, "--open-hour") == 0) {
             value = next_option_value(argc, argv, &index, option);
 
@@ -264,8 +292,17 @@ ConfigParseResult config_parse_arguments(
                 return CONFIG_PARSE_ERROR;
             }
 
-            if (!parse_bounded_int(value, 0, 23, &config->open_hour)) {
-                print_invalid_value(option, value, "an integer from 0 to 23");
+            if (!parse_bounded_int(
+                    value,
+                    0,
+                    23,
+                    &config->open_hour
+                )) {
+                print_invalid_value(
+                    option,
+                    value,
+                    "liczbę całkowitą od 0 do 23"
+                );
                 return CONFIG_PARSE_ERROR;
             }
 
@@ -279,8 +316,17 @@ ConfigParseResult config_parse_arguments(
                 return CONFIG_PARSE_ERROR;
             }
 
-            if (!parse_bounded_int(value, 1, 24, &config->close_hour)) {
-                print_invalid_value(option, value, "an integer from 1 to 24");
+            if (!parse_bounded_int(
+                    value,
+                    1,
+                    24,
+                    &config->close_hour
+                )) {
+                print_invalid_value(
+                    option,
+                    value,
+                    "liczbę całkowitą od 1 do 24"
+                );
                 return CONFIG_PARSE_ERROR;
             }
 
@@ -300,7 +346,11 @@ ConfigParseResult config_parse_arguments(
                     MAX_CAPACITY,
                     &config->max_customers
                 )) {
-                print_invalid_value(option, value, "an integer from 1 to 200");
+                print_invalid_value(
+                    option,
+                    value,
+                    "liczbę całkowitą od 1 do 200"
+                );
                 return CONFIG_PARSE_ERROR;
             }
 
@@ -320,7 +370,11 @@ ConfigParseResult config_parse_arguments(
                     MAX_CLIENT_COUNT,
                     &config->client_count
                 )) {
-                print_invalid_value(option, value, "an integer from 1 to 1000");
+                print_invalid_value(
+                    option,
+                    value,
+                    "liczbę całkowitą od 1 do 1000"
+                );
                 return CONFIG_PARSE_ERROR;
             }
 
@@ -338,7 +392,7 @@ ConfigParseResult config_parse_arguments(
                 print_invalid_value(
                     option,
                     value,
-                    "an unsigned integer from 0 to UINT_MAX"
+                    "nieujemną liczbę całkowitą od 0 do UINT_MAX"
                 );
                 return CONFIG_PARSE_ERROR;
             }
@@ -369,7 +423,7 @@ ConfigParseResult config_parse_arguments(
                 print_invalid_value(
                     option,
                     item_name,
-                    "one of: D1, D2, D3, D4, D5, D6, N1, N2, N3"
+                    "jedną z wartości: D1, D2, D3, D4, D5, D6, N1, N2, N3"
                 );
                 return CONFIG_PARSE_ERROR;
             }
@@ -378,7 +432,7 @@ ConfigParseResult config_parse_arguments(
                 print_invalid_value(
                     option,
                     value,
-                    "a price from 0.01 to 999.99"
+                    "cenę od 0.01 do 999.99"
                 );
                 return CONFIG_PARSE_ERROR;
             }
@@ -410,7 +464,7 @@ ConfigParseResult config_parse_arguments(
                 print_invalid_value(
                     option,
                     container_name,
-                    "one of: P1, P2, P3, P4, P5, P6, P7, P8, P9"
+                    "jedną z wartości: P1, P2, P3, P4, P5, P6, P7, P8, P9"
                 );
                 return CONFIG_PARSE_ERROR;
             }
@@ -421,7 +475,11 @@ ConfigParseResult config_parse_arguments(
                     MAX_CONTAINER_CAPACITY,
                     &capacity
                 )) {
-                print_invalid_value(option, value, "an integer from 1 to 1000");
+                print_invalid_value(
+                    option,
+                    value,
+                    "liczbę całkowitą od 1 do 1000"
+                );
                 return CONFIG_PARSE_ERROR;
             }
 
@@ -429,20 +487,37 @@ ConfigParseResult config_parse_arguments(
             continue;
         }
 
-        fprintf(stderr, "Błąd konfiguracji: nieznana opcja '%s'.\n", option);
-        fprintf(stderr, "Użyj --help, aby wyświetlić dostępne opcje.\n");
+        fprintf(
+            stderr,
+            "Błąd konfiguracji: nieznana opcja '%s'.\n",
+            option
+        );
+        fprintf(
+            stderr,
+            "Użyj --help, aby wyświetlić dostępne opcje.\n"
+        );
         return CONFIG_PARSE_ERROR;
     }
 
     if (config->close_hour <= config->open_hour) {
-       fprintf(
-        stderr,
-        "Błąd konfiguracji: wartość --close-hour musi być większa niż --open-hour.\n"
-    );
+        fprintf(
+            stderr,
+            "Błąd konfiguracji: wartość --close-hour musi być większa "
+            "niż --open-hour.\n"
+        );
         return CONFIG_PARSE_ERROR;
     }
 
     return CONFIG_PARSE_OK;
+}
+
+const char *config_simulation_mode_name(SimulationMode mode)
+{
+    if (mode == SIMULATION_MODE_TEST) {
+        return "testowy";
+    }
+
+    return "nieznany";
 }
 
 void config_print(const RestaurantConfig *config)
@@ -455,9 +530,22 @@ void config_print(const RestaurantConfig *config)
         config->open_hour,
         config->close_hour
     );
-    printf("Maksymalna liczba klientów w lokalu: %d\n", config->max_customers);
-    printf("Łączna liczba symulowanych klientów: %d\n", config->client_count);
-    printf("Ziarno generatora pseudolosowego: %u\n", config->random_seed);
+    printf(
+        "Maksymalna liczba klientów w lokalu: %d\n",
+        config->max_customers
+    );
+    printf(
+        "Łączna liczba symulowanych klientów: %d\n",
+        config->client_count
+    );
+    printf(
+        "Ziarno generatora pseudolosowego: %u\n",
+        config->random_seed
+    );
+    printf(
+        "Tryb symulacji: %s\n",
+        config_simulation_mode_name(config->simulation_mode)
+    );
     printf("Menu i pojemności pojemników:\n");
 
     for (index = 0; index < MENU_ITEM_COUNT; index++) {
