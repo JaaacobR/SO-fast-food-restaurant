@@ -1,4 +1,5 @@
 #include "config.h"
+#include "simulation.h"
 
 #include <stdlib.h>
 
@@ -21,5 +22,5 @@ int main(int argc, char *argv[])
 
     config_print(&config);
 
-    return EXIT_SUCCESS;
+    return simulation_run(&config);
 }
