@@ -1,0 +1,285 @@
+#include "manager.h"
+
+#include "roles.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+typedef enum {
+    RESTAURANT_STATE_INITIALIZING = 0,
+    RESTAURANT_STATE_OPEN,
+    RESTAURANT_STATE_CLOSING,
+    RESTAURANT_STATE_CLOSED
+} RestaurantLifecycleState;
+
+typedef struct {
+    RestaurantLifecycleState lifecycle;
+    int customers_inside;
+    int completed_clients;
+    int active_cashiers;
+    int active_cook;
+    int active_logger;
+    int manager_active;
+} RestaurantStatus;
+
+static const char *lifecycle_state_name(
+    RestaurantLifecycleState state
+)
+{
+    switch (state) {
+        case RESTAURANT_STATE_INITIALIZING:
+            return "inicjalizacja";
+
+        case RESTAURANT_STATE_OPEN:
+            return "otwarta";
+
+        case RESTAURANT_STATE_CLOSING:
+            return "zamykanie";
+
+        case RESTAURANT_STATE_CLOSED:
+            return "zamknięta";
+    }
+
+    return "nieznany";
+}
+
+static void manager_report_state(
+    const RestaurantStatus *status,
+    const RestaurantConfig *config
+)
+{
+    printf("Kierownik: raport stanu restauracji.\n");
+    printf(
+        "  Etap cyklu życia: %s.\n",
+        lifecycle_state_name(status->lifecycle)
+    );
+    printf(
+        "  Klienci wewnątrz: %d/%d.\n",
+        status->customers_inside,
+        config->max_customers
+    );
+    printf(
+        "  Zakończeni klienci: %d/%d.\n",
+        status->completed_clients,
+        config->client_count
+    );
+    printf(
+        "  Aktywne role: kierownik=%d, kucharz=%d, kasy=%d, "
+        "klienci=%d, logger=%d.\n",
+        status->manager_active,
+        status->active_cook,
+        status->active_cashiers,
+        status->customers_inside,
+        status->active_logger
+    );
+}
+
+static int manager_flush_output(void)
+{
+    int error_number;
+
+    if (fflush(stdout) == EOF) {
+        error_number = errno;
+        errno = error_number;
+        perror("Błąd systemowy fflush");
+        fprintf(
+            stderr,
+            "Kierownik: nie udało się opróżnić bufora wyjścia "
+            "(errno=%d).\n",
+            error_number
+        );
+        return 0;
+    }
+
+    return 1;
+}
+
+static void report_system_error(
+    const char *operation,
+    const char *message
+)
+{
+    int error_number = errno;
+
+    errno = error_number;
+    perror(operation);
+    fprintf(
+        stderr,
+        "%s Kod errno: %d.\n",
+        message,
+        error_number
+    );
+}
+
+int manager_run(
+    const RestaurantConfig *config,
+    char *program_path
+)
+{
+    RestaurantStatus status = {
+        .lifecycle = RESTAURANT_STATE_INITIALIZING,
+        .customers_inside = 0,
+        .completed_clients = 0,
+        .active_cashiers = 0,
+        .active_cook = 0,
+        .active_logger = 0,
+        .manager_active = 1
+    };
+    pid_t cook_pid = -1;
+    pid_t waited_pid;
+    int child_status = 0;
+    int simulation_result = EXIT_SUCCESS;
+
+    if (config == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kierownika: nie przekazano konfiguracji "
+            "restauracji.\n"
+        );
+        return EXIT_FAILURE;
+    }
+
+    if (program_path == NULL || *program_path == '\0') {
+        fprintf(
+            stderr,
+            "Błąd kierownika: nieprawidłowa ścieżka programu "
+            "dla procesu kucharza.\n"
+        );
+        return EXIT_FAILURE;
+    }
+
+    printf("Kierownik: rozpoczynam cykl życia restauracji.\n");
+    manager_report_state(&status, config);
+
+    roles_print_definitions();
+
+    printf("Kierownik: otwieram restaurację.\n");
+    status.lifecycle = RESTAURANT_STATE_OPEN;
+    manager_report_state(&status, config);
+
+    printf(
+        "Kierownik: tworzę proces kucharza przez fork().\n"
+    );
+
+    if (!manager_flush_output()) {
+        simulation_result = EXIT_FAILURE;
+    } else {
+        errno = 0;
+        cook_pid = fork();
+
+        if (cook_pid == -1) {
+            report_system_error(
+                "Błąd systemowy fork",
+                "Kierownik: nie udało się utworzyć procesu kucharza."
+            );
+            simulation_result = EXIT_FAILURE;
+        } else if (cook_pid == 0) {
+            char *cook_arguments[] = {
+                program_path,
+                "--role",
+                "cook",
+                NULL
+            };
+
+            errno = 0;
+            execvp(program_path, cook_arguments);
+
+            report_system_error(
+                "Błąd systemowy execvp",
+                "Kucharz: nie udało się uruchomić procedury procesu."
+            );
+            _exit(EXIT_FAILURE);
+        } else {
+            status.active_cook = 1;
+
+            printf(
+                "Kierownik: uruchomiono proces kucharza "
+                "(PID=%ld).\n",
+                (long)cook_pid
+            );
+            manager_report_state(&status, config);
+
+            printf(
+                "Kierownik: oczekuję na zakończenie procedury kucharza.\n"
+            );
+
+            if (!manager_flush_output()) {
+                simulation_result = EXIT_FAILURE;
+            }
+
+            do {
+                errno = 0;
+                waited_pid = waitpid(
+                    cook_pid,
+                    &child_status,
+                    0
+                );
+            } while (waited_pid == -1 && errno == EINTR);
+
+            if (waited_pid == -1) {
+                report_system_error(
+                    "Błąd systemowy waitpid",
+                    "Kierownik: nie udało się odebrać zakończenia "
+                    "procesu kucharza."
+                );
+                simulation_result = EXIT_FAILURE;
+            } else {
+                status.active_cook = 0;
+
+                if (WIFEXITED(child_status)) {
+                    if (WEXITSTATUS(child_status) == EXIT_SUCCESS) {
+                        printf(
+                            "Kierownik: kucharz zakończył procedurę "
+                            "pomyślnie.\n"
+                        );
+                    } else {
+                        printf(
+                            "Kierownik: kucharz zakończył się kodem %d.\n",
+                            WEXITSTATUS(child_status)
+                        );
+                        simulation_result = EXIT_FAILURE;
+                    }
+                } else if (WIFSIGNALED(child_status)) {
+                    printf(
+                        "Kierownik: proces kucharza zakończył się "
+                        "po sygnale %d.\n",
+                        WTERMSIG(child_status)
+                    );
+                    simulation_result = EXIT_FAILURE;
+                } else {
+                    printf(
+                        "Kierownik: otrzymano nieoczekiwany stan "
+                        "procesu kucharza.\n"
+                    );
+                    simulation_result = EXIT_FAILURE;
+                }
+
+                manager_report_state(&status, config);
+            }
+        }
+    }
+
+    printf("Kierownik: rozpoczynam zamykanie restauracji.\n");
+    status.lifecycle = RESTAURANT_STATE_CLOSING;
+    manager_report_state(&status, config);
+
+    printf("Kierownik: restauracja została zamknięta.\n");
+    status.lifecycle = RESTAURANT_STATE_CLOSED;
+    manager_report_state(&status, config);
+
+    if (simulation_result == EXIT_SUCCESS) {
+        printf(
+            "Kierownik: prosta symulacja zakończyła się pomyślnie.\n"
+        );
+    } else {
+        printf(
+            "Kierownik: symulacja zakończyła się błędem.\n"
+        );
+    }
+
+    return simulation_result;
+}

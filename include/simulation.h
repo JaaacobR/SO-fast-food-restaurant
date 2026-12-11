@@ -3,6 +3,9 @@
 
 #include "config.h"
 
-int simulation_run(const RestaurantConfig *config);
+int simulation_run(
+    const RestaurantConfig *config,
+    char *program_path
+);
 
 #endif
