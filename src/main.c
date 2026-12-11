@@ -1,3 +1,4 @@
+#include "cashier.h"
 #include "config.h"
 #include "cook.h"
 #include "simulation.h"
@@ -23,9 +24,25 @@ int main(int argc, char *argv[])
 {
     RestaurantConfig config;
     ConfigParseResult parse_result;
+    int cashier_number;
+    int cashier_invocation;
 
     if (is_cook_process(argc, argv)) {
         return cook_run();
+    }
+
+    cashier_invocation = cashier_parse_invocation(
+        argc,
+        argv,
+        &cashier_number
+    );
+
+    if (cashier_invocation < 0) {
+        return EXIT_FAILURE;
+    }
+
+    if (cashier_invocation == 1) {
+        return cashier_run(cashier_number);
     }
 
     config_set_defaults(&config);

@@ -115,6 +115,179 @@ static void report_system_error(
     );
 }
 
+static pid_t manager_start_cook(char *program_path)
+{
+    pid_t process_id;
+
+    errno = 0;
+    process_id = fork();
+
+    if (process_id == -1) {
+        report_system_error(
+            "Błąd systemowy fork",
+            "Kierownik: nie udało się utworzyć procesu kucharza."
+        );
+        return -1;
+    }
+
+    if (process_id == 0) {
+        char *arguments[] = {
+            program_path,
+            "--role",
+            "cook",
+            NULL
+        };
+
+        errno = 0;
+        execvp(program_path, arguments);
+
+        report_system_error(
+            "Błąd systemowy execvp",
+            "Kucharz: nie udało się uruchomić procedury procesu."
+        );
+        _exit(EXIT_FAILURE);
+    }
+
+    return process_id;
+}
+
+static pid_t manager_start_cashier(
+    char *program_path,
+    int cashier_number
+)
+{
+    pid_t process_id;
+    char cashier_number_text[2] = {
+        (char)('0' + cashier_number),
+        '\0'
+    };
+
+    errno = 0;
+    process_id = fork();
+
+    if (process_id == -1) {
+        report_system_error(
+            "Błąd systemowy fork",
+            "Kierownik: nie udało się utworzyć procesu kasy."
+        );
+        return -1;
+    }
+
+    if (process_id == 0) {
+        char *arguments[] = {
+            program_path,
+            "--role",
+            "cashier",
+            "--number",
+            cashier_number_text,
+            NULL
+        };
+
+        errno = 0;
+        execvp(program_path, arguments);
+
+        report_system_error(
+            "Błąd systemowy execvp",
+            "Kasa: nie udało się uruchomić procedury procesu."
+        );
+        _exit(EXIT_FAILURE);
+    }
+
+    return process_id;
+}
+
+static int manager_wait_for_process(
+    pid_t process_id,
+    const char *role_name,
+    int role_number
+)
+{
+    pid_t waited_pid;
+    int process_status = 0;
+
+    do {
+        errno = 0;
+        waited_pid = waitpid(
+            process_id,
+            &process_status,
+            0
+        );
+    } while (waited_pid == -1 && errno == EINTR);
+
+    if (waited_pid == -1) {
+        report_system_error(
+            "Błąd systemowy waitpid",
+            "Kierownik: nie udało się odebrać zakończenia "
+            "procesu potomnego."
+        );
+        return 0;
+    }
+
+    if (WIFEXITED(process_status)) {
+        if (WEXITSTATUS(process_status) == EXIT_SUCCESS) {
+            if (role_number > 0) {
+                printf(
+                    "Kierownik: %s %d zakończyła procedurę "
+                    "pomyślnie.\n",
+                    role_name,
+                    role_number
+                );
+            } else {
+                printf(
+                    "Kierownik: %s zakończył procedurę "
+                    "pomyślnie.\n",
+                    role_name
+                );
+            }
+
+            return 1;
+        }
+
+        if (role_number > 0) {
+            printf(
+                "Kierownik: %s %d zakończyła się kodem %d.\n",
+                role_name,
+                role_number,
+                WEXITSTATUS(process_status)
+            );
+        } else {
+            printf(
+                "Kierownik: %s zakończył się kodem %d.\n",
+                role_name,
+                WEXITSTATUS(process_status)
+            );
+        }
+
+        return 0;
+    }
+
+    if (WIFSIGNALED(process_status)) {
+        if (role_number > 0) {
+            printf(
+                "Kierownik: %s %d zakończyła się po sygnale %d.\n",
+                role_name,
+                role_number,
+                WTERMSIG(process_status)
+            );
+        } else {
+            printf(
+                "Kierownik: %s zakończył się po sygnale %d.\n",
+                role_name,
+                WTERMSIG(process_status)
+            );
+        }
+
+        return 0;
+    }
+
+    printf(
+        "Kierownik: otrzymano nieoczekiwany stan procesu %s.\n",
+        role_name
+    );
+
+    return 0;
+}
+
 int manager_run(
     const RestaurantConfig *config,
     char *program_path
@@ -130,9 +303,11 @@ int manager_run(
         .manager_active = 1
     };
     pid_t cook_pid = -1;
-    pid_t waited_pid;
-    int child_status = 0;
+    pid_t cashier_pids[MAX_CASHIERS];
+    pid_t cashier_pid;
+    int cashier_count = 0;
     int simulation_result = EXIT_SUCCESS;
+    int index;
 
     if (config == NULL) {
         fprintf(
@@ -146,8 +321,7 @@ int manager_run(
     if (program_path == NULL || *program_path == '\0') {
         fprintf(
             stderr,
-            "Błąd kierownika: nieprawidłowa ścieżka programu "
-            "dla procesu kucharza.\n"
+            "Błąd kierownika: nieprawidłowa ścieżka programu.\n"
         );
         return EXIT_FAILURE;
     }
@@ -168,31 +342,10 @@ int manager_run(
     if (!manager_flush_output()) {
         simulation_result = EXIT_FAILURE;
     } else {
-        errno = 0;
-        cook_pid = fork();
+        cook_pid = manager_start_cook(program_path);
 
         if (cook_pid == -1) {
-            report_system_error(
-                "Błąd systemowy fork",
-                "Kierownik: nie udało się utworzyć procesu kucharza."
-            );
             simulation_result = EXIT_FAILURE;
-        } else if (cook_pid == 0) {
-            char *cook_arguments[] = {
-                program_path,
-                "--role",
-                "cook",
-                NULL
-            };
-
-            errno = 0;
-            execvp(program_path, cook_arguments);
-
-            report_system_error(
-                "Błąd systemowy execvp",
-                "Kucharz: nie udało się uruchomić procedury procesu."
-            );
-            _exit(EXIT_FAILURE);
         } else {
             status.active_cook = 1;
 
@@ -211,55 +364,79 @@ int manager_run(
                 simulation_result = EXIT_FAILURE;
             }
 
-            do {
-                errno = 0;
-                waited_pid = waitpid(
+            if (!manager_wait_for_process(
                     cook_pid,
-                    &child_status,
+                    "kucharz",
                     0
-                );
-            } while (waited_pid == -1 && errno == EINTR);
-
-            if (waited_pid == -1) {
-                report_system_error(
-                    "Błąd systemowy waitpid",
-                    "Kierownik: nie udało się odebrać zakończenia "
-                    "procesu kucharza."
-                );
+                )) {
                 simulation_result = EXIT_FAILURE;
-            } else {
-                status.active_cook = 0;
-
-                if (WIFEXITED(child_status)) {
-                    if (WEXITSTATUS(child_status) == EXIT_SUCCESS) {
-                        printf(
-                            "Kierownik: kucharz zakończył procedurę "
-                            "pomyślnie.\n"
-                        );
-                    } else {
-                        printf(
-                            "Kierownik: kucharz zakończył się kodem %d.\n",
-                            WEXITSTATUS(child_status)
-                        );
-                        simulation_result = EXIT_FAILURE;
-                    }
-                } else if (WIFSIGNALED(child_status)) {
-                    printf(
-                        "Kierownik: proces kucharza zakończył się "
-                        "po sygnale %d.\n",
-                        WTERMSIG(child_status)
-                    );
-                    simulation_result = EXIT_FAILURE;
-                } else {
-                    printf(
-                        "Kierownik: otrzymano nieoczekiwany stan "
-                        "procesu kucharza.\n"
-                    );
-                    simulation_result = EXIT_FAILURE;
-                }
-
-                manager_report_state(&status, config);
             }
+
+            status.active_cook = 0;
+            manager_report_state(&status, config);
+        }
+    }
+
+    printf(
+        "Kierownik: uruchamiam %d niezależne stanowiska kasowe.\n",
+        MIN_CASHIERS
+    );
+
+    if (!manager_flush_output()) {
+        simulation_result = EXIT_FAILURE;
+    } else {
+        for (index = 0; index < MIN_CASHIERS; index++) {
+            cashier_pid = manager_start_cashier(
+                program_path,
+                index + FIRST_CASHIER_NUMBER
+            );
+
+            if (cashier_pid == -1) {
+                simulation_result = EXIT_FAILURE;
+                break;
+            }
+
+            cashier_pids[cashier_count] = cashier_pid;
+            cashier_count++;
+            status.active_cashiers = cashier_count;
+
+            printf(
+                "Kierownik: uruchomiono kasę %d (PID=%ld).\n",
+                index + FIRST_CASHIER_NUMBER,
+                (long)cashier_pid
+            );
+        }
+
+        if (cashier_count < MIN_CASHIERS) {
+            fprintf(
+                stderr,
+                "Błąd kierownika: nie uruchomiono wymaganej "
+                "minimalnej liczby kas.\n"
+            );
+            simulation_result = EXIT_FAILURE;
+        }
+
+        manager_report_state(&status, config);
+
+        printf(
+            "Kierownik: oczekuję na zakończenie procesów kasowych.\n"
+        );
+
+        if (!manager_flush_output()) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        for (index = 0; index < cashier_count; index++) {
+            if (!manager_wait_for_process(
+                    cashier_pids[index],
+                    "kasa",
+                    index + FIRST_CASHIER_NUMBER
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
+
+            status.active_cashiers--;
+            manager_report_state(&status, config);
         }
     }
 

@@ -2,6 +2,8 @@
 #define FASTFOOD_ROLES_H
 
 enum {
+    FIRST_CASHIER_NUMBER = 1,
+    MIN_CASHIERS = 2,
     MAX_CASHIERS = 4
 };
 

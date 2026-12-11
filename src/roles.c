@@ -63,6 +63,10 @@ void roles_print_definitions(void)
     }
 
     printf(
+        "Minimalna liczba niezależnych kas: %d.\n",
+        MIN_CASHIERS
+    );
+    printf(
         "Maksymalna liczba niezależnych kas: %d.\n",
         MAX_CASHIERS
     );
