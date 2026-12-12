@@ -1,5 +1,6 @@
 #include "manager.h"
 
+#include "client.h"
 #include "roles.h"
 
 #include <errno.h>
@@ -196,6 +197,67 @@ static pid_t manager_start_cashier(
     return process_id;
 }
 
+static pid_t manager_start_client(
+    char *program_path,
+    int client_number
+)
+{
+    pid_t process_id;
+
+    errno = 0;
+    process_id = fork();
+
+    if (process_id == -1) {
+        report_system_error(
+            "Błąd systemowy fork",
+            "Kierownik: nie udało się utworzyć procesu klienta."
+        );
+        return -1;
+    }
+
+    if (process_id == 0) {
+        char client_number_text[12];
+        int written_characters;
+        char *arguments[6];
+
+        written_characters = snprintf(
+            client_number_text,
+            sizeof(client_number_text),
+            "%d",
+            client_number
+        );
+
+        if (written_characters < 0 ||
+            written_characters >=
+                (int)sizeof(client_number_text)) {
+            fprintf(
+                stderr,
+                "Błąd klienta: nie udało się przygotować "
+                "numeru klienta.\n"
+            );
+            _exit(EXIT_FAILURE);
+        }
+
+        arguments[0] = program_path;
+        arguments[1] = "--role";
+        arguments[2] = "client";
+        arguments[3] = "--number";
+        arguments[4] = client_number_text;
+        arguments[5] = NULL;
+
+        errno = 0;
+        execvp(program_path, arguments);
+
+        report_system_error(
+            "Błąd systemowy execvp",
+            "Klient: nie udało się uruchomić procedury procesu."
+        );
+        _exit(EXIT_FAILURE);
+    }
+
+    return process_id;
+}
+
 static int manager_wait_for_process(
     pid_t process_id,
     const char *role_name,
@@ -227,7 +289,7 @@ static int manager_wait_for_process(
         if (WEXITSTATUS(process_status) == EXIT_SUCCESS) {
             if (role_number > 0) {
                 printf(
-                    "Kierownik: %s %d zakończyła procedurę "
+                    "Kierownik: %s %d zakończył procedurę "
                     "pomyślnie.\n",
                     role_name,
                     role_number
@@ -245,7 +307,7 @@ static int manager_wait_for_process(
 
         if (role_number > 0) {
             printf(
-                "Kierownik: %s %d zakończyła się kodem %d.\n",
+                "Kierownik: %s %d zakończył się kodem %d.\n",
                 role_name,
                 role_number,
                 WEXITSTATUS(process_status)
@@ -264,7 +326,7 @@ static int manager_wait_for_process(
     if (WIFSIGNALED(process_status)) {
         if (role_number > 0) {
             printf(
-                "Kierownik: %s %d zakończyła się po sygnale %d.\n",
+                "Kierownik: %s %d zakończył się po sygnale %d.\n",
                 role_name,
                 role_number,
                 WTERMSIG(process_status)
@@ -304,10 +366,14 @@ int manager_run(
     };
     pid_t cook_pid = -1;
     pid_t cashier_pids[MAX_CASHIERS];
+    pid_t client_pids[MAX_CLIENT_NUMBER];
     pid_t cashier_pid;
+    pid_t client_pid;
     int cashier_count = 0;
+    int client_count = 0;
     int simulation_result = EXIT_SUCCESS;
     int index;
+    int process_finished;
 
     if (config == NULL) {
         fprintf(
@@ -436,6 +502,76 @@ int manager_run(
             }
 
             status.active_cashiers--;
+            manager_report_state(&status, config);
+        }
+    }
+
+    printf(
+        "Kierownik: uruchamiam %d niezależnych klientów.\n",
+        config->client_count
+    );
+
+    if (!manager_flush_output()) {
+        simulation_result = EXIT_FAILURE;
+    } else {
+        for (index = 0; index < config->client_count; index++) {
+            client_pid = manager_start_client(
+                program_path,
+                index + FIRST_CLIENT_NUMBER
+            );
+
+            if (client_pid == -1) {
+                simulation_result = EXIT_FAILURE;
+                break;
+            }
+
+            client_pids[client_count] = client_pid;
+            client_count++;
+            status.customers_inside = client_count;
+
+            printf(
+                "Kierownik: uruchomiono klienta %d (PID=%ld).\n",
+                index + FIRST_CLIENT_NUMBER,
+                (long)client_pid
+            );
+        }
+
+        if (client_count < config->client_count) {
+            fprintf(
+                stderr,
+                "Błąd kierownika: nie uruchomiono wszystkich "
+                "wymaganych klientów.\n"
+            );
+            simulation_result = EXIT_FAILURE;
+        }
+
+        manager_report_state(&status, config);
+
+        printf(
+            "Kierownik: oczekuję na zakończenie procesów klientów.\n"
+        );
+
+        if (!manager_flush_output()) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        for (index = 0; index < client_count; index++) {
+            process_finished = manager_wait_for_process(
+                client_pids[index],
+                "klient",
+                index + FIRST_CLIENT_NUMBER
+            );
+
+            if (!process_finished) {
+                simulation_result = EXIT_FAILURE;
+            } else {
+                status.completed_clients++;
+            }
+
+            if (status.customers_inside > 0) {
+                status.customers_inside--;
+            }
+
             manager_report_state(&status, config);
         }
     }
