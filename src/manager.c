@@ -1,9 +1,11 @@
 #include "manager.h"
 
 #include "client.h"
+#include "logger.h"
 #include "roles.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/types.h>
@@ -54,20 +56,24 @@ static void manager_report_state(
 )
 {
     printf("Kierownik: raport stanu restauracji.\n");
+
     printf(
         "  Etap cyklu życia: %s.\n",
         lifecycle_state_name(status->lifecycle)
     );
+
     printf(
         "  Klienci wewnątrz: %d/%d.\n",
         status->customers_inside,
         config->max_customers
     );
+
     printf(
         "  Zakończeni klienci: %d/%d.\n",
         status->completed_clients,
         config->client_count
     );
+
     printf(
         "  Aktywne role: kierownik=%d, kucharz=%d, kasy=%d, "
         "klienci=%d, logger=%d.\n",
@@ -87,12 +93,14 @@ static int manager_flush_output(void)
         error_number = errno;
         errno = error_number;
         perror("Błąd systemowy fflush");
+
         fprintf(
             stderr,
             "Kierownik: nie udało się opróżnić bufora wyjścia "
             "(errno=%d).\n",
             error_number
         );
+
         return 0;
     }
 
@@ -108,6 +116,7 @@ static void report_system_error(
 
     errno = error_number;
     perror(operation);
+
     fprintf(
         stderr,
         "%s Kod errno: %d.\n",
@@ -116,7 +125,198 @@ static void report_system_error(
     );
 }
 
-static pid_t manager_start_cook(char *program_path)
+static int manager_ignore_sigpipe(void)
+{
+    void (*previous_handler)(int);
+
+    errno = 0;
+    previous_handler = signal(
+        SIGPIPE,
+        SIG_IGN
+    );
+
+    if (previous_handler == SIG_ERR) {
+        report_system_error(
+            "Błąd systemowy signal",
+            "Kierownik: nie udało się zabezpieczyć zapisu "
+            "do potoku loggera."
+        );
+
+        return 0;
+    }
+
+    return 1;
+}
+
+static int manager_log_event(
+    int log_write_fd,
+    const char *event
+)
+{
+    if (log_write_fd < 0) {
+        return 1;
+    }
+
+    if (!logger_send_event(log_write_fd, event)) {
+        fprintf(
+            stderr,
+            "Kierownik: nie udało się przekazać zdarzenia "
+            "do loggera.\n"
+        );
+
+        return 0;
+    }
+
+    return 1;
+}
+
+static pid_t manager_start_logger(
+    char *program_path,
+    int *log_write_fd
+)
+{
+    int logger_pipe[2];
+    pid_t process_id;
+
+    if (log_write_fd == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kierownika: nieprawidłowe miejsce na deskryptor "
+            "loggera.\n"
+        );
+
+        return -1;
+    }
+
+    errno = 0;
+
+    if (pipe(logger_pipe) == -1) {
+        report_system_error(
+            "Błąd systemowy pipe",
+            "Kierownik: nie udało się utworzyć potoku loggera."
+        );
+
+        return -1;
+    }
+
+    errno = 0;
+    process_id = fork();
+
+    if (process_id == -1) {
+        report_system_error(
+            "Błąd systemowy fork",
+            "Kierownik: nie udało się utworzyć procesu loggera."
+        );
+
+        errno = 0;
+
+        if (close(logger_pipe[0]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Kierownik: nie udało się zamknąć końca "
+                "odczytującego potoku."
+            );
+        }
+
+        errno = 0;
+
+        if (close(logger_pipe[1]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Kierownik: nie udało się zamknąć końca "
+                "zapisującego potoku."
+            );
+        }
+
+        return -1;
+    }
+
+    if (process_id == 0) {
+        char *arguments[] = {
+            program_path,
+            "--role",
+            "logger",
+            NULL
+        };
+
+        errno = 0;
+
+        if (close(logger_pipe[1]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Logger: nie udało się zamknąć końca "
+                "zapisującego potoku."
+            );
+
+            _exit(EXIT_FAILURE);
+        }
+
+        errno = 0;
+
+        if (dup2(logger_pipe[0], STDIN_FILENO) == -1) {
+            report_system_error(
+                "Błąd systemowy dup2",
+                "Logger: nie udało się podłączyć potoku "
+                "do wejścia standardowego."
+            );
+
+            _exit(EXIT_FAILURE);
+        }
+
+        errno = 0;
+
+        if (close(logger_pipe[0]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Logger: nie udało się zamknąć pierwotnego "
+                "deskryptora potoku."
+            );
+
+            _exit(EXIT_FAILURE);
+        }
+
+        errno = 0;
+        execvp(program_path, arguments);
+
+        report_system_error(
+            "Błąd systemowy execvp",
+            "Logger: nie udało się uruchomić procesu loggera."
+        );
+
+        _exit(EXIT_FAILURE);
+    }
+
+    errno = 0;
+
+    if (close(logger_pipe[0]) == -1) {
+        report_system_error(
+            "Błąd systemowy close",
+            "Kierownik: nie udało się zamknąć końca "
+            "odczytującego potoku loggera."
+        );
+
+        errno = 0;
+
+        if (close(logger_pipe[1]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Kierownik: nie udało się zamknąć końca "
+                "zapisującego potoku loggera."
+            );
+        }
+
+        *log_write_fd = -1;
+        return process_id;
+    }
+
+    *log_write_fd = logger_pipe[1];
+
+    return process_id;
+}
+
+static pid_t manager_start_cook(
+    char *program_path
+)
 {
     pid_t process_id;
 
@@ -128,6 +328,7 @@ static pid_t manager_start_cook(char *program_path)
             "Błąd systemowy fork",
             "Kierownik: nie udało się utworzyć procesu kucharza."
         );
+
         return -1;
     }
 
@@ -146,6 +347,7 @@ static pid_t manager_start_cook(char *program_path)
             "Błąd systemowy execvp",
             "Kucharz: nie udało się uruchomić procedury procesu."
         );
+
         _exit(EXIT_FAILURE);
     }
 
@@ -171,6 +373,7 @@ static pid_t manager_start_cashier(
             "Błąd systemowy fork",
             "Kierownik: nie udało się utworzyć procesu kasy."
         );
+
         return -1;
     }
 
@@ -191,6 +394,7 @@ static pid_t manager_start_cashier(
             "Błąd systemowy execvp",
             "Kasa: nie udało się uruchomić procedury procesu."
         );
+
         _exit(EXIT_FAILURE);
     }
 
@@ -212,6 +416,7 @@ static pid_t manager_start_client(
             "Błąd systemowy fork",
             "Kierownik: nie udało się utworzyć procesu klienta."
         );
+
         return -1;
     }
 
@@ -235,6 +440,7 @@ static pid_t manager_start_client(
                 "Błąd klienta: nie udało się przygotować "
                 "numeru klienta.\n"
             );
+
             _exit(EXIT_FAILURE);
         }
 
@@ -252,6 +458,7 @@ static pid_t manager_start_client(
             "Błąd systemowy execvp",
             "Klient: nie udało się uruchomić procedury procesu."
         );
+
         _exit(EXIT_FAILURE);
     }
 
@@ -269,6 +476,7 @@ static int manager_wait_for_process(
 
     do {
         errno = 0;
+
         waited_pid = waitpid(
             process_id,
             &process_status,
@@ -282,6 +490,7 @@ static int manager_wait_for_process(
             "Kierownik: nie udało się odebrać zakończenia "
             "procesu potomnego."
         );
+
         return 0;
     }
 
@@ -364,11 +573,15 @@ int manager_run(
         .active_logger = 0,
         .manager_active = 1
     };
+
+    pid_t logger_pid = -1;
     pid_t cook_pid = -1;
     pid_t cashier_pids[MAX_CASHIERS];
     pid_t client_pids[MAX_CLIENT_NUMBER];
     pid_t cashier_pid;
     pid_t client_pid;
+
+    int logger_write_fd = -1;
     int cashier_count = 0;
     int client_count = 0;
     int simulation_result = EXIT_SUCCESS;
@@ -381,6 +594,7 @@ int manager_run(
             "Błąd kierownika: nie przekazano konfiguracji "
             "restauracji.\n"
         );
+
         return EXIT_FAILURE;
     }
 
@@ -389,17 +603,80 @@ int manager_run(
             stderr,
             "Błąd kierownika: nieprawidłowa ścieżka programu.\n"
         );
+
         return EXIT_FAILURE;
     }
 
-    printf("Kierownik: rozpoczynam cykl życia restauracji.\n");
-    manager_report_state(&status, config);
+    if (!manager_ignore_sigpipe()) {
+        return EXIT_FAILURE;
+    }
+
+    printf(
+        "Kierownik: uruchamiam osobny proces loggera.\n"
+    );
+
+    if (!manager_flush_output()) {
+        simulation_result = EXIT_FAILURE;
+    } else {
+        logger_pid = manager_start_logger(
+            program_path,
+            &logger_write_fd
+        );
+
+        if (logger_pid == -1) {
+            simulation_result = EXIT_FAILURE;
+        } else {
+            status.active_logger = 1;
+
+            printf(
+                "Kierownik: uruchomiono logger (PID=%ld).\n",
+                (long)logger_pid
+            );
+
+            if (!manager_log_event(
+                    logger_write_fd,
+                    "Logger: rozpoczęto rejestrowanie zdarzeń."
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
+        }
+    }
+
+    printf(
+        "Kierownik: rozpoczynam cykl życia restauracji.\n"
+    );
+
+    manager_report_state(
+        &status,
+        config
+    );
+
+    if (!manager_log_event(
+            logger_write_fd,
+            "Kierownik: rozpoczęto cykl życia restauracji."
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
 
     roles_print_definitions();
 
-    printf("Kierownik: otwieram restaurację.\n");
+    printf(
+        "Kierownik: otwieram restaurację.\n"
+    );
+
     status.lifecycle = RESTAURANT_STATE_OPEN;
-    manager_report_state(&status, config);
+
+    if (!manager_log_event(
+            logger_write_fd,
+            "Kierownik: restauracja została otwarta."
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
+
+    manager_report_state(
+        &status,
+        config
+    );
 
     printf(
         "Kierownik: tworzę proces kucharza przez fork().\n"
@@ -420,10 +697,22 @@ int manager_run(
                 "(PID=%ld).\n",
                 (long)cook_pid
             );
-            manager_report_state(&status, config);
+
+            if (!manager_log_event(
+                    logger_write_fd,
+                    "Kierownik: uruchomiono proces kucharza."
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
+
+            manager_report_state(
+                &status,
+                config
+            );
 
             printf(
-                "Kierownik: oczekuję na zakończenie procedury kucharza.\n"
+                "Kierownik: oczekuję na zakończenie procedury "
+                "kucharza.\n"
             );
 
             if (!manager_flush_output()) {
@@ -438,8 +727,19 @@ int manager_run(
                 simulation_result = EXIT_FAILURE;
             }
 
+            if (!manager_log_event(
+                    logger_write_fd,
+                    "Kierownik: zakończono procedurę kucharza."
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
+
             status.active_cook = 0;
-            manager_report_state(&status, config);
+
+            manager_report_state(
+                &status,
+                config
+            );
         }
     }
 
@@ -471,6 +771,13 @@ int manager_run(
                 index + FIRST_CASHIER_NUMBER,
                 (long)cashier_pid
             );
+
+            if (!manager_log_event(
+                    logger_write_fd,
+                    "Kierownik: uruchomiono proces kasy."
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
         }
 
         if (cashier_count < MIN_CASHIERS) {
@@ -479,10 +786,14 @@ int manager_run(
                 "Błąd kierownika: nie uruchomiono wymaganej "
                 "minimalnej liczby kas.\n"
             );
+
             simulation_result = EXIT_FAILURE;
         }
 
-        manager_report_state(&status, config);
+        manager_report_state(
+            &status,
+            config
+        );
 
         printf(
             "Kierownik: oczekuję na zakończenie procesów kasowych.\n"
@@ -502,7 +813,18 @@ int manager_run(
             }
 
             status.active_cashiers--;
-            manager_report_state(&status, config);
+
+            manager_report_state(
+                &status,
+                config
+            );
+        }
+
+        if (!manager_log_event(
+                logger_write_fd,
+                "Kierownik: zakończono procedury kasowe."
+            )) {
+            simulation_result = EXIT_FAILURE;
         }
     }
 
@@ -534,6 +856,13 @@ int manager_run(
                 index + FIRST_CLIENT_NUMBER,
                 (long)client_pid
             );
+
+            if (!manager_log_event(
+                    logger_write_fd,
+                    "Kierownik: uruchomiono proces klienta."
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
         }
 
         if (client_count < config->client_count) {
@@ -542,10 +871,14 @@ int manager_run(
                 "Błąd kierownika: nie uruchomiono wszystkich "
                 "wymaganych klientów.\n"
             );
+
             simulation_result = EXIT_FAILURE;
         }
 
-        manager_report_state(&status, config);
+        manager_report_state(
+            &status,
+            config
+        );
 
         printf(
             "Kierownik: oczekuję na zakończenie procesów klientów.\n"
@@ -572,21 +905,99 @@ int manager_run(
                 status.customers_inside--;
             }
 
-            manager_report_state(&status, config);
+            manager_report_state(
+                &status,
+                config
+            );
+        }
+
+        if (!manager_log_event(
+                logger_write_fd,
+                "Kierownik: zakończono procedury klientów."
+            )) {
+            simulation_result = EXIT_FAILURE;
         }
     }
 
-    printf("Kierownik: rozpoczynam zamykanie restauracji.\n");
-    status.lifecycle = RESTAURANT_STATE_CLOSING;
-    manager_report_state(&status, config);
+    printf(
+        "Kierownik: rozpoczynam zamykanie restauracji.\n"
+    );
 
-    printf("Kierownik: restauracja została zamknięta.\n");
+    status.lifecycle = RESTAURANT_STATE_CLOSING;
+
+    if (!manager_log_event(
+            logger_write_fd,
+            "Kierownik: rozpoczęto zamykanie restauracji."
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
+
+    manager_report_state(
+        &status,
+        config
+    );
+
+    printf(
+        "Kierownik: restauracja została zamknięta.\n"
+    );
+
     status.lifecycle = RESTAURANT_STATE_CLOSED;
-    manager_report_state(&status, config);
+
+    if (!manager_log_event(
+            logger_write_fd,
+            "Kierownik: restauracja została zamknięta."
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
+
+    manager_report_state(
+        &status,
+        config
+    );
+
+    if (logger_write_fd >= 0) {
+        if (!manager_log_event(
+                logger_write_fd,
+                "Kierownik: kończę przekazywanie zdarzeń do loggera."
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        errno = 0;
+
+        if (close(logger_write_fd) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Kierownik: nie udało się zamknąć potoku loggera."
+            );
+
+            simulation_result = EXIT_FAILURE;
+        }
+
+        logger_write_fd = -1;
+    }
+
+    if (logger_pid != -1) {
+        if (!manager_wait_for_process(
+                logger_pid,
+                "logger",
+                0
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        status.active_logger = 0;
+    }
+
+    manager_report_state(
+        &status,
+        config
+    );
 
     if (simulation_result == EXIT_SUCCESS) {
         printf(
-            "Kierownik: prosta symulacja zakończyła się pomyślnie.\n"
+            "Kierownik: prosta symulacja zakończyła się "
+            "pomyślnie.\n"
         );
     } else {
         printf(
