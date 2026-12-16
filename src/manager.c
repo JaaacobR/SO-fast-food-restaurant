@@ -314,11 +314,32 @@ static pid_t manager_start_logger(
     return process_id;
 }
 
-static pid_t manager_start_cook(
-    char *program_path
+static pid_t manager_start_role_process(
+    char *program_path,
+    char *const arguments[],
+    int *read_fd
 )
 {
+    int role_pipe[2];
     pid_t process_id;
+
+    if (program_path == NULL || *program_path == '\0' ||
+        arguments == NULL || read_fd == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kierownika: nieprawidłowe dane uruchamiania roli.\n"
+        );
+        return -1;
+    }
+
+    errno = 0;
+    if (pipe(role_pipe) == -1) {
+        report_system_error(
+            "Błąd systemowy pipe",
+            "Kierownik: nie udało się utworzyć potoku dla roli."
+        );
+        return -1;
+    }
 
     errno = 0;
     process_id = fork();
@@ -326,143 +347,178 @@ static pid_t manager_start_cook(
     if (process_id == -1) {
         report_system_error(
             "Błąd systemowy fork",
-            "Kierownik: nie udało się utworzyć procesu kucharza."
+            "Kierownik: nie udało się utworzyć procesu roli."
         );
+
+        errno = 0;
+        if (close(role_pipe[0]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Kierownik: nie udało się zamknąć końca odczytującego "
+                "potoku roli."
+            );
+        }
+
+        errno = 0;
+        if (close(role_pipe[1]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Kierownik: nie udało się zamknąć końca zapisującego "
+                "potoku roli."
+            );
+        }
 
         return -1;
     }
 
     if (process_id == 0) {
-        char *arguments[] = {
-            program_path,
-            "--role",
-            "cook",
-            NULL
-        };
+        errno = 0;
+        if (close(role_pipe[0]) == -1) {
+            report_system_error(
+                "Błąd systemowy close",
+                "Rola: nie udało się zamknąć końca odczytującego potoku."
+            );
+            _exit(EXIT_FAILURE);
+        }
+
+        errno = 0;
+        if (dup2(role_pipe[1], STDOUT_FILENO) == -1) {
+            report_system_error(
+                "Błąd systemowy dup2",
+                "Rola: nie udało się przekierować standardowego wyjścia."
+            );
+            _exit(EXIT_FAILURE);
+        }
+
+        errno = 0;
+        if (dup2(role_pipe[1], STDERR_FILENO) == -1) {
+            report_system_error(
+                "Błąd systemowy dup2",
+                "Rola: nie udało się przekierować wyjścia diagnostycznego."
+            );
+            _exit(EXIT_FAILURE);
+        }
+
+        if (role_pipe[1] != STDOUT_FILENO &&
+            role_pipe[1] != STDERR_FILENO) {
+            errno = 0;
+            if (close(role_pipe[1]) == -1) {
+                report_system_error(
+                    "Błąd systemowy close",
+                    "Rola: nie udało się zamknąć pierwotnego deskryptora "
+                    "potoku."
+                );
+                _exit(EXIT_FAILURE);
+            }
+        }
 
         errno = 0;
         execvp(program_path, arguments);
 
         report_system_error(
             "Błąd systemowy execvp",
-            "Kucharz: nie udało się uruchomić procedury procesu."
+            "Rola: nie udało się uruchomić procedury procesu."
         );
 
         _exit(EXIT_FAILURE);
     }
 
+    errno = 0;
+    if (close(role_pipe[1]) == -1) {
+        report_system_error(
+            "Błąd systemowy close",
+            "Kierownik: nie udało się zamknąć końca zapisującego potoku."
+        );
+    }
+
+    *read_fd = role_pipe[0];
+
     return process_id;
+}
+
+static pid_t manager_start_cook(
+    char *program_path,
+    int *read_fd
+)
+{
+    char *arguments[] = {
+        program_path,
+        "--role",
+        "cook",
+        NULL
+    };
+
+    return manager_start_role_process(
+        program_path,
+        arguments,
+        read_fd
+    );
 }
 
 static pid_t manager_start_cashier(
     char *program_path,
-    int cashier_number
+    int cashier_number,
+    int *read_fd
 )
 {
-    pid_t process_id;
     char cashier_number_text[2] = {
         (char)('0' + cashier_number),
         '\0'
     };
+    char *arguments[] = {
+        program_path,
+        "--role",
+        "cashier",
+        "--number",
+        cashier_number_text,
+        NULL
+    };
 
-    errno = 0;
-    process_id = fork();
-
-    if (process_id == -1) {
-        report_system_error(
-            "Błąd systemowy fork",
-            "Kierownik: nie udało się utworzyć procesu kasy."
-        );
-
-        return -1;
-    }
-
-    if (process_id == 0) {
-        char *arguments[] = {
-            program_path,
-            "--role",
-            "cashier",
-            "--number",
-            cashier_number_text,
-            NULL
-        };
-
-        errno = 0;
-        execvp(program_path, arguments);
-
-        report_system_error(
-            "Błąd systemowy execvp",
-            "Kasa: nie udało się uruchomić procedury procesu."
-        );
-
-        _exit(EXIT_FAILURE);
-    }
-
-    return process_id;
+    return manager_start_role_process(
+        program_path,
+        arguments,
+        read_fd
+    );
 }
 
 static pid_t manager_start_client(
     char *program_path,
-    int client_number
+    int client_number,
+    int *read_fd
 )
 {
-    pid_t process_id;
+    char client_number_text[12];
+    int written_characters;
+    char *arguments[6];
 
-    errno = 0;
-    process_id = fork();
+    written_characters = snprintf(
+        client_number_text,
+        sizeof(client_number_text),
+        "%d",
+        client_number
+    );
 
-    if (process_id == -1) {
-        report_system_error(
-            "Błąd systemowy fork",
-            "Kierownik: nie udało się utworzyć procesu klienta."
+    if (written_characters < 0 ||
+        written_characters >= (int)sizeof(client_number_text)) {
+        fprintf(
+            stderr,
+            "Błąd klienta: nie udało się przygotować numeru klienta.\n"
         );
-
         return -1;
     }
 
-    if (process_id == 0) {
-        char client_number_text[12];
-        int written_characters;
-        char *arguments[6];
+    arguments[0] = program_path;
+    arguments[1] = "--role";
+    arguments[2] = "client";
+    arguments[3] = "--number";
+    arguments[4] = client_number_text;
+    arguments[5] = NULL;
 
-        written_characters = snprintf(
-            client_number_text,
-            sizeof(client_number_text),
-            "%d",
-            client_number
-        );
-
-        if (written_characters < 0 ||
-            written_characters >=
-                (int)sizeof(client_number_text)) {
-            fprintf(
-                stderr,
-                "Błąd klienta: nie udało się przygotować "
-                "numeru klienta.\n"
-            );
-
-            _exit(EXIT_FAILURE);
-        }
-
-        arguments[0] = program_path;
-        arguments[1] = "--role";
-        arguments[2] = "client";
-        arguments[3] = "--number";
-        arguments[4] = client_number_text;
-        arguments[5] = NULL;
-
-        errno = 0;
-        execvp(program_path, arguments);
-
-        report_system_error(
-            "Błąd systemowy execvp",
-            "Klient: nie udało się uruchomić procedury procesu."
-        );
-
-        _exit(EXIT_FAILURE);
-    }
-
-    return process_id;
+    return manager_start_role_process(
+        program_path,
+        arguments,
+        read_fd
+    );
 }
 
 static int manager_wait_for_process(
@@ -559,6 +615,115 @@ static int manager_wait_for_process(
     return 0;
 }
 
+static int manager_collect_role_output(
+    int read_fd,
+    const char *role_name,
+    int role_number,
+    int log_write_fd
+)
+{
+    char buffer[4096];
+    int collection_result = 1;
+
+    if (read_fd < 0 || role_name == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kierownika: nieprawidłowy potok komunikatów roli.\n"
+        );
+        return 0;
+    }
+
+    for (;;) {
+        ssize_t read_bytes;
+
+        errno = 0;
+        read_bytes = read(
+            read_fd,
+            buffer,
+            sizeof(buffer)
+        );
+
+        if (read_bytes < 0) {
+            int error_number = errno;
+
+            if (error_number == EINTR) {
+                continue;
+            }
+
+            errno = error_number;
+            report_system_error(
+                "Błąd systemowy read",
+                "Kierownik: nie udało się odebrać komunikatu roli."
+            );
+            collection_result = 0;
+            break;
+        }
+
+        if (read_bytes == 0) {
+            break;
+        }
+
+        if (role_number > 0) {
+            printf(
+                "Kierownik: odebrano komunikat od %s %d: ",
+                role_name,
+                role_number
+            );
+        } else {
+            printf(
+                "Kierownik: odebrano komunikat od %s: ",
+                role_name
+            );
+        }
+
+        if (fwrite(
+                buffer,
+                1,
+                (size_t)read_bytes,
+                stdout
+            ) != (size_t)read_bytes) {
+            int error_number = errno;
+
+            errno = error_number;
+            perror("Błąd systemowy fwrite");
+            fprintf(
+                stderr,
+                "Kierownik: nie udało się wyświetlić komunikatu "
+                "roli (errno=%d).\n",
+                error_number
+            );
+            collection_result = 0;
+        }
+
+        if (buffer[read_bytes - 1] != '\n') {
+            putchar('\n');
+        }
+
+        if (!manager_flush_output()) {
+            collection_result = 0;
+        }
+    }
+
+    errno = 0;
+    if (close(read_fd) == -1) {
+        report_system_error(
+            "Błąd systemowy close",
+            "Kierownik: nie udało się zamknąć końca odczytującego "
+            "potoku roli."
+        );
+        collection_result = 0;
+    }
+
+    if (!manager_log_event(
+            log_write_fd,
+            "Kierownik: odebrano komunikat diagnostyczny od roli."
+        )) {
+        collection_result = 0;
+    }
+
+    return collection_result;
+}
+
 int manager_run(
     const RestaurantConfig *config,
     char *program_path
@@ -582,6 +747,9 @@ int manager_run(
     pid_t client_pid;
 
     int logger_write_fd = -1;
+    int cook_read_fd = -1;
+    int cashier_read_fds[MAX_CASHIERS];
+    int client_read_fds[MAX_CLIENT_NUMBER];
     int cashier_count = 0;
     int client_count = 0;
     int simulation_result = EXIT_SUCCESS;
@@ -685,7 +853,10 @@ int manager_run(
     if (!manager_flush_output()) {
         simulation_result = EXIT_FAILURE;
     } else {
-        cook_pid = manager_start_cook(program_path);
+        cook_pid = manager_start_cook(
+            program_path,
+            &cook_read_fd
+        );
 
         if (cook_pid == -1) {
             simulation_result = EXIT_FAILURE;
@@ -727,6 +898,17 @@ int manager_run(
                 simulation_result = EXIT_FAILURE;
             }
 
+            if (!manager_collect_role_output(
+                    cook_read_fd,
+                    "kucharza",
+                    0,
+                    logger_write_fd
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
+
+            cook_read_fd = -1;
+
             if (!manager_log_event(
                     logger_write_fd,
                     "Kierownik: zakończono procedurę kucharza."
@@ -754,7 +936,8 @@ int manager_run(
         for (index = 0; index < MIN_CASHIERS; index++) {
             cashier_pid = manager_start_cashier(
                 program_path,
-                index + FIRST_CASHIER_NUMBER
+                index + FIRST_CASHIER_NUMBER,
+                &cashier_read_fds[cashier_count]
             );
 
             if (cashier_pid == -1) {
@@ -812,6 +995,15 @@ int manager_run(
                 simulation_result = EXIT_FAILURE;
             }
 
+            if (!manager_collect_role_output(
+                    cashier_read_fds[index],
+                    "kasy",
+                    index + FIRST_CASHIER_NUMBER,
+                    logger_write_fd
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
+
             status.active_cashiers--;
 
             manager_report_state(
@@ -839,7 +1031,8 @@ int manager_run(
         for (index = 0; index < config->client_count; index++) {
             client_pid = manager_start_client(
                 program_path,
-                index + FIRST_CLIENT_NUMBER
+                index + FIRST_CLIENT_NUMBER,
+                &client_read_fds[client_count]
             );
 
             if (client_pid == -1) {
@@ -899,6 +1092,15 @@ int manager_run(
                 simulation_result = EXIT_FAILURE;
             } else {
                 status.completed_clients++;
+            }
+
+            if (!manager_collect_role_output(
+                    client_read_fds[index],
+                    "klienta",
+                    index + FIRST_CLIENT_NUMBER,
+                    logger_write_fd
+                )) {
+                simulation_result = EXIT_FAILURE;
             }
 
             if (status.customers_inside > 0) {
