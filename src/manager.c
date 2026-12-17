@@ -4,6 +4,7 @@
 #include "error.h"
 #include "logger.h"
 #include "roles.h"
+#include "shared_memory.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -12,23 +13,6 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-typedef enum {
-    RESTAURANT_STATE_INITIALIZING = 0,
-    RESTAURANT_STATE_OPEN,
-    RESTAURANT_STATE_CLOSING,
-    RESTAURANT_STATE_CLOSED
-} RestaurantLifecycleState;
-
-typedef struct {
-    RestaurantLifecycleState lifecycle;
-    int customers_inside;
-    int completed_clients;
-    int active_cashiers;
-    int active_cook;
-    int active_logger;
-    int manager_active;
-} RestaurantStatus;
 
 static const char *lifecycle_state_name(
     RestaurantLifecycleState state
@@ -51,11 +35,16 @@ static const char *lifecycle_state_name(
     return "nieznany";
 }
 
-static void manager_report_state(
+static int manager_report_state(
     const RestaurantStatus *status,
-    const RestaurantConfig *config
+    const RestaurantConfig *config,
+    SharedMemory *memory
 )
 {
+    if (!shared_memory_publish_status(memory, status)) {
+        return 0;
+    }
+
     printf("Kierownik: raport stanu restauracji.\n");
 
     printf(
@@ -84,6 +73,8 @@ static void manager_report_state(
         status->customers_inside,
         status->active_logger
     );
+
+    return 1;
 }
 
 static int manager_ignore_sigpipe(void)
@@ -660,6 +651,10 @@ int manager_run(
         .active_logger = 0,
         .manager_active = 1
     };
+    SharedMemory shared_memory = {
+        .segment_id = -1,
+        .data = NULL
+    };
 
     pid_t logger_pid = -1;
     pid_t cook_pid = -1;
@@ -702,6 +697,23 @@ int manager_run(
     }
 
     printf(
+        "Kierownik: tworzę pamięć współdzieloną restauracji.\n"
+    );
+
+    if (!shared_memory_create(
+            program_path,
+            config,
+            &status,
+            &shared_memory
+        )) {
+        return EXIT_FAILURE;
+    }
+
+    printf(
+        "Kierownik: pamięć współdzielona została utworzona.\n"
+    );
+
+    printf(
         "Kierownik: uruchamiam osobny proces loggera.\n"
     );
 
@@ -739,10 +751,13 @@ int manager_run(
         "Kierownik: rozpoczynam cykl życia restauracji.\n"
     );
 
-    manager_report_state(
-        &status,
-        config
-    );
+    if (!manager_report_state(
+            &status,
+            config,
+            &shared_memory
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
 
     if (!manager_log_event(
             logger_write_fd,
@@ -766,10 +781,13 @@ int manager_run(
         simulation_result = EXIT_FAILURE;
     }
 
-    manager_report_state(
-        &status,
-        config
-    );
+    if (!manager_report_state(
+            &status,
+            config,
+            &shared_memory
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
 
     printf(
         "Kierownik: tworzę proces kucharza przez fork().\n"
@@ -804,10 +822,13 @@ int manager_run(
                 simulation_result = EXIT_FAILURE;
             }
 
-            manager_report_state(
-                &status,
-                config
-            );
+            if (!manager_report_state(
+                    &status,
+                    config,
+                    &shared_memory
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
 
             printf(
                 "Kierownik: oczekuję na zakończenie procedury "
@@ -849,10 +870,13 @@ int manager_run(
 
             status.active_cook = 0;
 
-            manager_report_state(
-                &status,
-                config
-            );
+            if (!manager_report_state(
+                    &status,
+                    config,
+                    &shared_memory
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
         }
     }
 
@@ -907,10 +931,13 @@ int manager_run(
             simulation_result = EXIT_FAILURE;
         }
 
-        manager_report_state(
-            &status,
-            config
-        );
+        if (!manager_report_state(
+                &status,
+                config,
+                &shared_memory
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
 
         printf(
             "Kierownik: oczekuję na zakończenie procesów kasowych.\n"
@@ -943,10 +970,13 @@ int manager_run(
 
             status.active_cashiers--;
 
-            manager_report_state(
-                &status,
-                config
-            );
+            if (!manager_report_state(
+                    &status,
+                    config,
+                    &shared_memory
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
         }
 
         if (!manager_log_event(
@@ -1008,10 +1038,13 @@ int manager_run(
             simulation_result = EXIT_FAILURE;
         }
 
-        manager_report_state(
-            &status,
-            config
-        );
+        if (!manager_report_state(
+                &status,
+                config,
+                &shared_memory
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
 
         printf(
             "Kierownik: oczekuję na zakończenie procesów klientów.\n"
@@ -1050,10 +1083,13 @@ int manager_run(
                 status.customers_inside--;
             }
 
-            manager_report_state(
-                &status,
-                config
-            );
+            if (!manager_report_state(
+                    &status,
+                    config,
+                    &shared_memory
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
         }
 
         if (!manager_log_event(
@@ -1077,10 +1113,13 @@ int manager_run(
         simulation_result = EXIT_FAILURE;
     }
 
-    manager_report_state(
-        &status,
-        config
-    );
+    if (!manager_report_state(
+            &status,
+            config,
+            &shared_memory
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
 
     printf(
         "Kierownik: restauracja została zamknięta.\n"
@@ -1095,10 +1134,13 @@ int manager_run(
         simulation_result = EXIT_FAILURE;
     }
 
-    manager_report_state(
-        &status,
-        config
-    );
+    if (!manager_report_state(
+            &status,
+            config,
+            &shared_memory
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
 
     if (logger_write_fd >= 0) {
         if (!manager_log_event(
@@ -1130,10 +1172,32 @@ int manager_run(
         status.active_logger = 0;
     }
 
-    manager_report_state(
-        &status,
-        config
+    if (!manager_report_state(
+            &status,
+            config,
+            &shared_memory
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
+
+    printf(
+        "Kierownik: odłączam i usuwam pamięć współdzieloną.\n"
     );
+
+    if (!error_flush_stream(
+            stdout,
+            "Kierownik: nie udało się opróżnić bufora wyjścia."
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
+
+    if (!shared_memory_detach(&shared_memory)) {
+        simulation_result = EXIT_FAILURE;
+    }
+
+    if (!shared_memory_remove(&shared_memory)) {
+        simulation_result = EXIT_FAILURE;
+    }
 
     if (simulation_result == EXIT_SUCCESS) {
         printf(

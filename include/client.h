@@ -12,6 +12,9 @@ int client_parse_invocation(
     int *client_number
 );
 
-int client_run(int client_number);
+int client_run(
+    int client_number,
+    const char *program_path
+);
 
 #endif

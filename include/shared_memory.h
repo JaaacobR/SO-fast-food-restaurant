@@ -1,0 +1,63 @@
+#ifndef FASTFOOD_SHARED_MEMORY_H
+#define FASTFOOD_SHARED_MEMORY_H
+
+#include "config.h"
+
+enum {
+    SHARED_MEMORY_PROJECT_ID = 'R'
+};
+
+typedef enum {
+    RESTAURANT_STATE_INITIALIZING = 0,
+    RESTAURANT_STATE_OPEN,
+    RESTAURANT_STATE_CLOSING,
+    RESTAURANT_STATE_CLOSED
+} RestaurantLifecycleState;
+
+typedef struct {
+    RestaurantLifecycleState lifecycle;
+    int customers_inside;
+    int completed_clients;
+    int active_cashiers;
+    int active_cook;
+    int active_logger;
+    int manager_active;
+} RestaurantStatus;
+
+typedef struct {
+    RestaurantConfig config;
+    RestaurantStatus status;
+    unsigned long update_number;
+} RestaurantSharedData;
+
+typedef struct {
+    int segment_id;
+    RestaurantSharedData *data;
+} SharedMemory;
+
+int shared_memory_create(
+    const char *key_path,
+    const RestaurantConfig *config,
+    const RestaurantStatus *initial_status,
+    SharedMemory *memory
+);
+
+int shared_memory_attach(
+    const char *key_path,
+    SharedMemory *memory
+);
+
+int shared_memory_publish_status(
+    SharedMemory *memory,
+    const RestaurantStatus *status
+);
+
+int shared_memory_detach(
+    SharedMemory *memory
+);
+
+int shared_memory_remove(
+    SharedMemory *memory
+);
+
+#endif

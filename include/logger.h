@@ -10,7 +10,8 @@ int logger_parse_invocation(
 );
 
 int logger_run(
-    const char *log_file_path
+    const char *log_file_path,
+    const char *program_path
 );
 
 int logger_send_event(

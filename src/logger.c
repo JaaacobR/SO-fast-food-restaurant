@@ -1,6 +1,7 @@
 #include "logger.h"
 
 #include "error.h"
+#include "shared_memory.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -148,9 +149,14 @@ int logger_send_event(
 }
 
 int logger_run(
-    const char *log_file_path
+    const char *log_file_path,
+    const char *program_path
 )
 {
+    SharedMemory shared_memory = {
+        .segment_id = -1,
+        .data = NULL
+    };
     int log_file_descriptor;
     int simulation_result = EXIT_SUCCESS;
     char buffer[LOGGER_READ_BUFFER_SIZE];
@@ -161,6 +167,22 @@ int logger_run(
             "Błąd loggera: nieprawidłowa ścieżka pliku logu.\n"
         );
 
+        return EXIT_FAILURE;
+    }
+
+    if (program_path == NULL || *program_path == '\0') {
+        fprintf(
+            stderr,
+            "Błąd loggera: nieprawidłowa ścieżka programu.\n"
+        );
+        return EXIT_FAILURE;
+    }
+
+    if (!shared_memory_attach(program_path, &shared_memory)) {
+        fprintf(
+            stderr,
+            "Logger: nie udało się dołączyć do pamięci współdzielonej.\n"
+        );
         return EXIT_FAILURE;
     }
 
@@ -177,12 +199,20 @@ int logger_run(
             "Logger: nie udało się otworzyć pliku logu."
         );
 
+        if (!shared_memory_detach(&shared_memory)) {
+            return EXIT_FAILURE;
+        }
+
         return EXIT_FAILURE;
     }
 
     printf(
         "Logger: rozpoczęto zapis zdarzeń do pliku '%s'.\n",
         log_file_path
+    );
+    printf(
+        "Logger: odczytano wspólny numer aktualizacji stanu: %lu.\n",
+        shared_memory.data->update_number
     );
 
     if (!error_flush_stream(
@@ -256,6 +286,10 @@ int logger_run(
             stdout,
             "Logger: nie udało się opróżnić końcowego bufora wyjścia."
         )) {
+        simulation_result = EXIT_FAILURE;
+    }
+
+    if (!shared_memory_detach(&shared_memory)) {
         simulation_result = EXIT_FAILURE;
     }
 

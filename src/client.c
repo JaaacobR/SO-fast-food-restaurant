@@ -1,6 +1,7 @@
 #include "client.h"
 
 #include "error.h"
+#include "shared_memory.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -80,8 +81,17 @@ int client_parse_invocation(
     return 1;
 }
 
-int client_run(int client_number)
+int client_run(
+    int client_number,
+    const char *program_path
+)
 {
+    SharedMemory shared_memory = {
+        .segment_id = -1,
+        .data = NULL
+    };
+    int procedure_result = EXIT_SUCCESS;
+
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
         fprintf(
@@ -91,10 +101,33 @@ int client_run(int client_number)
         return EXIT_FAILURE;
     }
 
+    if (program_path == NULL || *program_path == '\0') {
+        fprintf(
+            stderr,
+            "Błąd klienta: nieprawidłowa ścieżka programu.\n"
+        );
+        return EXIT_FAILURE;
+    }
+
+    if (!shared_memory_attach(program_path, &shared_memory)) {
+        fprintf(
+            stderr,
+            "Klient %d: nie udało się dołączyć do pamięci współdzielonej.\n",
+            client_number
+        );
+        return EXIT_FAILURE;
+    }
+
     printf(
         "Klient %d: proces potomny rozpoczął procedurę wejścia "
         "do restauracji.\n",
         client_number
+    );
+    printf(
+        "Klient %d: odczytano wspólną konfigurację, restauracja działa od %d do %d.\n",
+        client_number,
+        shared_memory.data->config.open_hour,
+        shared_memory.data->config.close_hour
     );
     printf(
         "Klient %d: wykonuję początkową procedurę klienta.\n",
@@ -110,8 +143,12 @@ int client_run(int client_number)
             stdout,
             "Klient: nie udało się przekazać komunikatów."
         )) {
-        return EXIT_FAILURE;
+        procedure_result = EXIT_FAILURE;
     }
 
-    return EXIT_SUCCESS;
+    if (!shared_memory_detach(&shared_memory)) {
+        procedure_result = EXIT_FAILURE;
+    }
+
+    return procedure_result;
 }

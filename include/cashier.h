@@ -7,6 +7,9 @@ int cashier_parse_invocation(
     int *cashier_number
 );
 
-int cashier_run(int cashier_number);
+int cashier_run(
+    int cashier_number,
+    const char *program_path
+);
 
 #endif

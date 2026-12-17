@@ -49,12 +49,13 @@ int main(
 
     if (logger_invocation == 1) {
         return logger_run(
-            LOGGER_DEFAULT_FILE_PATH
+            LOGGER_DEFAULT_FILE_PATH,
+            argv[0]
         );
     }
 
     if (is_cook_process(argc, argv)) {
-        return cook_run();
+        return cook_run(argv[0]);
     }
 
     cashier_invocation = cashier_parse_invocation(
@@ -68,7 +69,7 @@ int main(
     }
 
     if (cashier_invocation == 1) {
-        return cashier_run(cashier_number);
+        return cashier_run(cashier_number, argv[0]);
     }
 
     client_invocation = client_parse_invocation(
@@ -82,7 +83,7 @@ int main(
     }
 
     if (client_invocation == 1) {
-        return client_run(client_number);
+        return client_run(client_number, argv[0]);
     }
 
     config_set_defaults(&config);

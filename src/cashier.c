@@ -2,6 +2,7 @@
 
 #include "error.h"
 #include "roles.h"
+#include "shared_memory.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -81,8 +82,17 @@ int cashier_parse_invocation(
     return 1;
 }
 
-int cashier_run(int cashier_number)
+int cashier_run(
+    int cashier_number,
+    const char *program_path
+)
 {
+    SharedMemory shared_memory = {
+        .segment_id = -1,
+        .data = NULL
+    };
+    int procedure_result = EXIT_SUCCESS;
+
     if (cashier_number < FIRST_CASHIER_NUMBER ||
         cashier_number > MAX_CASHIERS) {
         fprintf(
@@ -92,9 +102,31 @@ int cashier_run(int cashier_number)
         return EXIT_FAILURE;
     }
 
+    if (program_path == NULL || *program_path == '\0') {
+        fprintf(
+            stderr,
+            "Błąd kasy: nieprawidłowa ścieżka programu.\n"
+        );
+        return EXIT_FAILURE;
+    }
+
+    if (!shared_memory_attach(program_path, &shared_memory)) {
+        fprintf(
+            stderr,
+            "Kasa %d: nie udało się dołączyć do pamięci współdzielonej.\n",
+            cashier_number
+        );
+        return EXIT_FAILURE;
+    }
+
     printf(
         "Kasa %d: proces potomny rozpoczął procedurę stanowiska.\n",
         cashier_number
+    );
+    printf(
+        "Kasa %d: odczytano wspólną konfigurację, lokal ma pojemność %d klientów.\n",
+        cashier_number,
+        shared_memory.data->config.max_customers
     );
     printf(
         "Kasa %d: sprawdzam gotowość do obsługi klientów.\n",
@@ -109,8 +141,12 @@ int cashier_run(int cashier_number)
             stdout,
             "Kasa: nie udało się przekazać komunikatów."
         )) {
-        return EXIT_FAILURE;
+        procedure_result = EXIT_FAILURE;
     }
 
-    return EXIT_SUCCESS;
+    if (!shared_memory_detach(&shared_memory)) {
+        procedure_result = EXIT_FAILURE;
+    }
+
+    return procedure_result;
 }
