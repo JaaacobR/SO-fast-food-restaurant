@@ -4,7 +4,10 @@
 #include "config.h"
 
 enum {
-    SHARED_MEMORY_PROJECT_ID = 'R'
+    SHARED_MEMORY_PROJECT_ID = 'R',
+    SHARED_MEMORY_SEMAPHORE_PROJECT_ID = 'S',
+    SHARED_MEMORY_SEMAPHORE_COUNT = 1,
+    SHARED_MEMORY_MUTEX_INDEX = 0
 };
 
 typedef enum {
@@ -32,6 +35,7 @@ typedef struct {
 
 typedef struct {
     int segment_id;
+    int semaphore_id;
     RestaurantSharedData *data;
 } SharedMemory;
 
@@ -50,6 +54,11 @@ int shared_memory_attach(
 int shared_memory_publish_status(
     SharedMemory *memory,
     const RestaurantStatus *status
+);
+
+int shared_memory_read_snapshot(
+    SharedMemory *memory,
+    RestaurantSharedData *snapshot
 );
 
 int shared_memory_detach(

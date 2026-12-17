@@ -155,8 +155,10 @@ int logger_run(
 {
     SharedMemory shared_memory = {
         .segment_id = -1,
+        .semaphore_id = -1,
         .data = NULL
     };
+    RestaurantSharedData snapshot;
     int log_file_descriptor;
     int simulation_result = EXIT_SUCCESS;
     char buffer[LOGGER_READ_BUFFER_SIZE];
@@ -186,6 +188,15 @@ int logger_run(
         return EXIT_FAILURE;
     }
 
+    if (!shared_memory_read_snapshot(&shared_memory, &snapshot)) {
+        fprintf(
+            stderr,
+            "Logger: nie udało się odczytać wspólnego stanu restauracji.\n"
+        );
+        shared_memory_detach(&shared_memory);
+        return EXIT_FAILURE;
+    }
+
     errno = 0;
     log_file_descriptor = open(
         log_file_path,
@@ -212,7 +223,7 @@ int logger_run(
     );
     printf(
         "Logger: odczytano wspólny numer aktualizacji stanu: %lu.\n",
-        shared_memory.data->update_number
+        snapshot.update_number
     );
 
     if (!error_flush_stream(

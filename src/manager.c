@@ -653,6 +653,7 @@ int manager_run(
     };
     SharedMemory shared_memory = {
         .segment_id = -1,
+        .semaphore_id = -1,
         .data = NULL
     };
 

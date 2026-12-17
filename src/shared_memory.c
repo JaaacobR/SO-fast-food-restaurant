@@ -5,10 +5,18 @@
 #include <errno.h>
 #include <stdio.h>
 #include <sys/ipc.h>
+#include <sys/sem.h>
 #include <sys/shm.h>
+
+union shared_memory_semun {
+    int value;
+    struct semid_ds *buffer;
+    unsigned short *array;
+};
 
 static int shared_memory_get_key(
     const char *key_path,
+    int project_id,
     key_t *key
 )
 {
@@ -23,7 +31,7 @@ static int shared_memory_get_key(
     errno = 0;
     *key = ftok(
         key_path,
-        SHARED_MEMORY_PROJECT_ID
+        project_id
     );
 
     if (*key == (key_t)-1) {
@@ -42,10 +50,80 @@ static int shared_memory_validate(
 )
 {
     if (memory == NULL || memory->segment_id < 0 ||
-        memory->data == NULL) {
+        memory->semaphore_id < 0 || memory->data == NULL) {
         fprintf(
             stderr,
-            "Błąd pamięci współdzielonej: nieprawidłowy uchwyt segmentu.\n"
+            "Błąd pamięci współdzielonej: nieprawidłowy uchwyt IPC.\n"
+        );
+        return 0;
+    }
+
+    return 1;
+}
+
+static int shared_memory_lock(
+    SharedMemory *memory
+)
+{
+    struct sembuf operation = {
+        .sem_num = SHARED_MEMORY_MUTEX_INDEX,
+        .sem_op = -1,
+        .sem_flg = SEM_UNDO
+    };
+    int operation_result;
+
+    if (!shared_memory_validate(memory)) {
+        return 0;
+    }
+
+    do {
+        errno = 0;
+        operation_result = semop(
+            memory->semaphore_id,
+            &operation,
+            1
+        );
+    } while (operation_result == -1 && errno == EINTR);
+
+    if (operation_result == -1) {
+        error_report_system(
+            "Błąd systemowy semop",
+            "Pamięć współdzielona: nie udało się zająć semafora."
+        );
+        return 0;
+    }
+
+    return 1;
+}
+
+static int shared_memory_unlock(
+    SharedMemory *memory
+)
+{
+    struct sembuf operation = {
+        .sem_num = SHARED_MEMORY_MUTEX_INDEX,
+        .sem_op = 1,
+        .sem_flg = SEM_UNDO
+    };
+    int operation_result;
+
+    if (!shared_memory_validate(memory)) {
+        return 0;
+    }
+
+    do {
+        errno = 0;
+        operation_result = semop(
+            memory->semaphore_id,
+            &operation,
+            1
+        );
+    } while (operation_result == -1 && errno == EINTR);
+
+    if (operation_result == -1) {
+        error_report_system(
+            "Błąd systemowy semop",
+            "Pamięć współdzielona: nie udało się zwolnić semafora."
         );
         return 0;
     }
@@ -60,9 +138,12 @@ int shared_memory_create(
     SharedMemory *memory
 )
 {
-    key_t key;
+    key_t shared_memory_key;
+    key_t semaphore_key;
     int segment_id;
+    int semaphore_id;
     void *attached_address;
+    union shared_memory_semun semaphore_argument;
 
     if (config == NULL || initial_status == NULL || memory == NULL) {
         fprintf(
@@ -73,15 +154,25 @@ int shared_memory_create(
     }
 
     memory->segment_id = -1;
+    memory->semaphore_id = -1;
     memory->data = NULL;
 
-    if (!shared_memory_get_key(key_path, &key)) {
+    if (!shared_memory_get_key(
+            key_path,
+            SHARED_MEMORY_PROJECT_ID,
+            &shared_memory_key
+        ) ||
+        !shared_memory_get_key(
+            key_path,
+            SHARED_MEMORY_SEMAPHORE_PROJECT_ID,
+            &semaphore_key
+        )) {
         return 0;
     }
 
     errno = 0;
     segment_id = shmget(
-        key,
+        shared_memory_key,
         sizeof(RestaurantSharedData),
         IPC_CREAT | IPC_EXCL | 0600
     );
@@ -93,6 +184,8 @@ int shared_memory_create(
         );
         return 0;
     }
+
+    memory->segment_id = segment_id;
 
     errno = 0;
     attached_address = shmat(
@@ -107,23 +200,87 @@ int shared_memory_create(
             "Pamięć współdzielona: nie udało się dołączyć segmentu."
         );
 
-        errno = 0;
-        if (shmctl(segment_id, IPC_RMID, NULL) == -1) {
-            error_report_system(
-                "Błąd systemowy shmctl",
-                "Pamięć współdzielona: nie udało się usunąć pustego "
-                "segmentu."
+        if (!shared_memory_remove(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się posprzątać "
+                "segmentu po błędzie shmat().\n"
             );
         }
 
         return 0;
     }
 
-    memory->segment_id = segment_id;
     memory->data = attached_address;
     memory->data->config = *config;
     memory->data->status = *initial_status;
     memory->data->update_number = 1UL;
+
+    errno = 0;
+    semaphore_id = semget(
+        semaphore_key,
+        SHARED_MEMORY_SEMAPHORE_COUNT,
+        IPC_CREAT | IPC_EXCL | 0600
+    );
+
+    if (semaphore_id == -1) {
+        error_report_system(
+            "Błąd systemowy semget",
+            "Pamięć współdzielona: nie udało się utworzyć semafora."
+        );
+
+        if (!shared_memory_detach(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się odłączyć segmentu "
+                "po błędzie semget().\n"
+            );
+        }
+
+        if (!shared_memory_remove(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się usunąć segmentu "
+                "po błędzie semget().\n"
+            );
+        }
+
+        return 0;
+    }
+
+    memory->semaphore_id = semaphore_id;
+    semaphore_argument.value = 1;
+
+    errno = 0;
+    if (semctl(
+            semaphore_id,
+            SHARED_MEMORY_MUTEX_INDEX,
+            SETVAL,
+            semaphore_argument
+        ) == -1) {
+        error_report_system(
+            "Błąd systemowy semctl",
+            "Pamięć współdzielona: nie udało się ustawić semafora."
+        );
+
+        if (!shared_memory_detach(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się odłączyć segmentu "
+                "po błędzie semctl().\n"
+            );
+        }
+
+        if (!shared_memory_remove(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się usunąć IPC "
+                "po błędzie semctl().\n"
+            );
+        }
+
+        return 0;
+    }
 
     return 1;
 }
@@ -133,8 +290,10 @@ int shared_memory_attach(
     SharedMemory *memory
 )
 {
-    key_t key;
+    key_t shared_memory_key;
+    key_t semaphore_key;
     int segment_id;
+    int semaphore_id;
     void *attached_address;
 
     if (memory == NULL) {
@@ -146,15 +305,25 @@ int shared_memory_attach(
     }
 
     memory->segment_id = -1;
+    memory->semaphore_id = -1;
     memory->data = NULL;
 
-    if (!shared_memory_get_key(key_path, &key)) {
+    if (!shared_memory_get_key(
+            key_path,
+            SHARED_MEMORY_PROJECT_ID,
+            &shared_memory_key
+        ) ||
+        !shared_memory_get_key(
+            key_path,
+            SHARED_MEMORY_SEMAPHORE_PROJECT_ID,
+            &semaphore_key
+        )) {
         return 0;
     }
 
     errno = 0;
     segment_id = shmget(
-        key,
+        shared_memory_key,
         sizeof(RestaurantSharedData),
         0600
     );
@@ -168,6 +337,21 @@ int shared_memory_attach(
     }
 
     errno = 0;
+    semaphore_id = semget(
+        semaphore_key,
+        SHARED_MEMORY_SEMAPHORE_COUNT,
+        0600
+    );
+
+    if (semaphore_id == -1) {
+        error_report_system(
+            "Błąd systemowy semget",
+            "Pamięć współdzielona: nie udało się znaleźć semafora."
+        );
+        return 0;
+    }
+
+    errno = 0;
     attached_address = shmat(
         segment_id,
         NULL,
@@ -183,6 +367,7 @@ int shared_memory_attach(
     }
 
     memory->segment_id = segment_id;
+    memory->semaphore_id = semaphore_id;
     memory->data = attached_address;
 
     return 1;
@@ -193,25 +378,68 @@ int shared_memory_publish_status(
     const RestaurantStatus *status
 )
 {
-    if (!shared_memory_validate(memory) || status == NULL) {
+    int operation_result = 1;
+
+    if (status == NULL) {
         fprintf(
             stderr,
-            "Błąd pamięci współdzielonej: nie można opublikować stanu.\n"
+            "Błąd pamięci współdzielonej: brak stanu do opublikowania.\n"
         );
+        return 0;
+    }
+
+    if (!shared_memory_lock(memory)) {
         return 0;
     }
 
     memory->data->status = *status;
     memory->data->update_number++;
 
-    return 1;
+    if (!shared_memory_unlock(memory)) {
+        operation_result = 0;
+    }
+
+    return operation_result;
+}
+
+int shared_memory_read_snapshot(
+    SharedMemory *memory,
+    RestaurantSharedData *snapshot
+)
+{
+    int operation_result = 1;
+
+    if (snapshot == NULL) {
+        fprintf(
+            stderr,
+            "Błąd pamięci współdzielonej: brak miejsca na kopię stanu.\n"
+        );
+        return 0;
+    }
+
+    if (!shared_memory_lock(memory)) {
+        return 0;
+    }
+
+    *snapshot = *memory->data;
+
+    if (!shared_memory_unlock(memory)) {
+        operation_result = 0;
+    }
+
+    return operation_result;
 }
 
 int shared_memory_detach(
     SharedMemory *memory
 )
 {
-    if (!shared_memory_validate(memory)) {
+    if (memory == NULL || memory->data == NULL) {
+        fprintf(
+            stderr,
+            "Błąd pamięci współdzielonej: nieprawidłowy adres segmentu "
+            "do odłączenia.\n"
+        );
         return 0;
     }
 
@@ -234,27 +462,68 @@ int shared_memory_remove(
     SharedMemory *memory
 )
 {
-    if (memory == NULL || memory->segment_id < 0) {
+    int removal_result = 1;
+    int removed_resource = 0;
+    union shared_memory_semun semaphore_argument;
+
+    if (memory == NULL ||
+        (memory->segment_id < 0 && memory->semaphore_id < 0)) {
         fprintf(
             stderr,
-            "Błąd pamięci współdzielonej: nieprawidłowy identyfikator "
-            "segmentu do usunięcia.\n"
+            "Błąd pamięci współdzielonej: brak IPC do usunięcia.\n"
         );
         return 0;
     }
 
-    errno = 0;
+    semaphore_argument.value = 0;
 
-    if (shmctl(memory->segment_id, IPC_RMID, NULL) == -1) {
-        error_report_system(
-            "Błąd systemowy shmctl",
-            "Pamięć współdzielona: nie udało się oznaczyć segmentu "
-            "do usunięcia."
+    if (memory->semaphore_id >= 0) {
+        removed_resource = 1;
+        errno = 0;
+
+        if (semctl(
+                memory->semaphore_id,
+                SHARED_MEMORY_MUTEX_INDEX,
+                IPC_RMID,
+                semaphore_argument
+            ) == -1) {
+            error_report_system(
+                "Błąd systemowy semctl",
+                "Pamięć współdzielona: nie udało się usunąć semafora."
+            );
+            removal_result = 0;
+        } else {
+            memory->semaphore_id = -1;
+        }
+    }
+
+    if (memory->segment_id >= 0) {
+        removed_resource = 1;
+        errno = 0;
+
+        if (shmctl(
+                memory->segment_id,
+                IPC_RMID,
+                NULL
+            ) == -1) {
+            error_report_system(
+                "Błąd systemowy shmctl",
+                "Pamięć współdzielona: nie udało się oznaczyć segmentu "
+                "do usunięcia."
+            );
+            removal_result = 0;
+        } else {
+            memory->segment_id = -1;
+        }
+    }
+
+    if (!removed_resource) {
+        fprintf(
+            stderr,
+            "Błąd pamięci współdzielonej: nie znaleziono IPC do usunięcia.\n"
         );
         return 0;
     }
 
-    memory->segment_id = -1;
-
-    return 1;
+    return removal_result;
 }

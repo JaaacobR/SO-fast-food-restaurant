@@ -10,8 +10,10 @@ int cook_run(const char *program_path)
 {
     SharedMemory shared_memory = {
         .segment_id = -1,
+        .semaphore_id = -1,
         .data = NULL
     };
+    RestaurantSharedData snapshot;
     int procedure_result = EXIT_SUCCESS;
 
     if (program_path == NULL || *program_path == '\0') {
@@ -30,10 +32,19 @@ int cook_run(const char *program_path)
         return EXIT_FAILURE;
     }
 
+    if (!shared_memory_read_snapshot(&shared_memory, &snapshot)) {
+        fprintf(
+            stderr,
+            "Kucharz: nie udało się odczytać wspólnego stanu restauracji.\n"
+        );
+        shared_memory_detach(&shared_memory);
+        return EXIT_FAILURE;
+    }
+
     printf("Kucharz: proces potomny rozpoczął procedurę początkową.\n");
     printf(
         "Kucharz: odczytano wspólną konfigurację, pojemność P1 wynosi %d.\n",
-        shared_memory.data->config.container_capacity[0]
+        snapshot.config.container_capacity[0]
     );
     printf("Kucharz: sprawdzam gotowość stanowiska kuchennego.\n");
     printf(

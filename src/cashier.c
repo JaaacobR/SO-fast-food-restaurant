@@ -89,8 +89,10 @@ int cashier_run(
 {
     SharedMemory shared_memory = {
         .segment_id = -1,
+        .semaphore_id = -1,
         .data = NULL
     };
+    RestaurantSharedData snapshot;
     int procedure_result = EXIT_SUCCESS;
 
     if (cashier_number < FIRST_CASHIER_NUMBER ||
@@ -119,6 +121,16 @@ int cashier_run(
         return EXIT_FAILURE;
     }
 
+    if (!shared_memory_read_snapshot(&shared_memory, &snapshot)) {
+        fprintf(
+            stderr,
+            "Kasa %d: nie udało się odczytać wspólnego stanu restauracji.\n",
+            cashier_number
+        );
+        shared_memory_detach(&shared_memory);
+        return EXIT_FAILURE;
+    }
+
     printf(
         "Kasa %d: proces potomny rozpoczął procedurę stanowiska.\n",
         cashier_number
@@ -126,7 +138,7 @@ int cashier_run(
     printf(
         "Kasa %d: odczytano wspólną konfigurację, lokal ma pojemność %d klientów.\n",
         cashier_number,
-        shared_memory.data->config.max_customers
+        snapshot.config.max_customers
     );
     printf(
         "Kasa %d: sprawdzam gotowość do obsługi klientów.\n",

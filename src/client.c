@@ -88,8 +88,10 @@ int client_run(
 {
     SharedMemory shared_memory = {
         .segment_id = -1,
+        .semaphore_id = -1,
         .data = NULL
     };
+    RestaurantSharedData snapshot;
     int procedure_result = EXIT_SUCCESS;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
@@ -118,6 +120,16 @@ int client_run(
         return EXIT_FAILURE;
     }
 
+    if (!shared_memory_read_snapshot(&shared_memory, &snapshot)) {
+        fprintf(
+            stderr,
+            "Klient %d: nie udało się odczytać wspólnego stanu restauracji.\n",
+            client_number
+        );
+        shared_memory_detach(&shared_memory);
+        return EXIT_FAILURE;
+    }
+
     printf(
         "Klient %d: proces potomny rozpoczął procedurę wejścia "
         "do restauracji.\n",
@@ -126,8 +138,8 @@ int client_run(
     printf(
         "Klient %d: odczytano wspólną konfigurację, restauracja działa od %d do %d.\n",
         client_number,
-        shared_memory.data->config.open_hour,
-        shared_memory.data->config.close_hour
+        snapshot.config.open_hour,
+        snapshot.config.close_hour
     );
     printf(
         "Klient %d: wykonuję początkową procedurę klienta.\n",
