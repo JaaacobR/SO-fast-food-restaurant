@@ -1,5 +1,7 @@
 #include "client.h"
 
+#include "error.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,26 +80,6 @@ int client_parse_invocation(
     return 1;
 }
 
-static int client_flush_output(void)
-{
-    int error_number;
-
-    if (fflush(stdout) == EOF) {
-        error_number = errno;
-        errno = error_number;
-        perror("Błąd systemowy fflush");
-        fprintf(
-            stderr,
-            "Klient: nie udało się przekazać komunikatów "
-            "(errno=%d).\n",
-            error_number
-        );
-        return 0;
-    }
-
-    return 1;
-}
-
 int client_run(int client_number)
 {
     if (client_number < FIRST_CLIENT_NUMBER ||
@@ -124,7 +106,10 @@ int client_run(int client_number)
         client_number
     );
 
-    if (!client_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Klient: nie udało się przekazać komunikatów."
+        )) {
         return EXIT_FAILURE;
     }
 

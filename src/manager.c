@@ -1,6 +1,7 @@
 #include "manager.h"
 
 #include "client.h"
+#include "error.h"
 #include "logger.h"
 #include "roles.h"
 
@@ -85,46 +86,6 @@ static void manager_report_state(
     );
 }
 
-static int manager_flush_output(void)
-{
-    int error_number;
-
-    if (fflush(stdout) == EOF) {
-        error_number = errno;
-        errno = error_number;
-        perror("Błąd systemowy fflush");
-
-        fprintf(
-            stderr,
-            "Kierownik: nie udało się opróżnić bufora wyjścia "
-            "(errno=%d).\n",
-            error_number
-        );
-
-        return 0;
-    }
-
-    return 1;
-}
-
-static void report_system_error(
-    const char *operation,
-    const char *message
-)
-{
-    int error_number = errno;
-
-    errno = error_number;
-    perror(operation);
-
-    fprintf(
-        stderr,
-        "%s Kod errno: %d.\n",
-        message,
-        error_number
-    );
-}
-
 static int manager_ignore_sigpipe(void)
 {
     void (*previous_handler)(int);
@@ -136,7 +97,7 @@ static int manager_ignore_sigpipe(void)
     );
 
     if (previous_handler == SIG_ERR) {
-        report_system_error(
+        error_report_system(
             "Błąd systemowy signal",
             "Kierownik: nie udało się zabezpieczyć zapisu "
             "do potoku loggera."
@@ -191,7 +152,7 @@ static pid_t manager_start_logger(
     errno = 0;
 
     if (pipe(logger_pipe) == -1) {
-        report_system_error(
+        error_report_system(
             "Błąd systemowy pipe",
             "Kierownik: nie udało się utworzyć potoku loggera."
         );
@@ -203,30 +164,22 @@ static pid_t manager_start_logger(
     process_id = fork();
 
     if (process_id == -1) {
-        report_system_error(
+        error_report_system(
             "Błąd systemowy fork",
             "Kierownik: nie udało się utworzyć procesu loggera."
         );
 
-        errno = 0;
+        error_close_fd(
+            logger_pipe[0],
+            "Kierownik: nie udało się zamknąć końca odczytującego "
+            "potoku."
+        );
 
-        if (close(logger_pipe[0]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
-                "Kierownik: nie udało się zamknąć końca "
-                "odczytującego potoku."
-            );
-        }
-
-        errno = 0;
-
-        if (close(logger_pipe[1]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
-                "Kierownik: nie udało się zamknąć końca "
-                "zapisującego potoku."
-            );
-        }
+        error_close_fd(
+            logger_pipe[1],
+            "Kierownik: nie udało się zamknąć końca zapisującego "
+            "potoku."
+        );
 
         return -1;
     }
@@ -239,22 +192,18 @@ static pid_t manager_start_logger(
             NULL
         };
 
-        errno = 0;
-
-        if (close(logger_pipe[1]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
-                "Logger: nie udało się zamknąć końca "
-                "zapisującego potoku."
-            );
-
+        if (!error_close_fd(
+                logger_pipe[1],
+                "Logger: nie udało się zamknąć końca zapisującego "
+                "potoku."
+            )) {
             _exit(EXIT_FAILURE);
         }
 
         errno = 0;
 
         if (dup2(logger_pipe[0], STDIN_FILENO) == -1) {
-            report_system_error(
+            error_report_system(
                 "Błąd systemowy dup2",
                 "Logger: nie udało się podłączyć potoku "
                 "do wejścia standardowego."
@@ -263,22 +212,18 @@ static pid_t manager_start_logger(
             _exit(EXIT_FAILURE);
         }
 
-        errno = 0;
-
-        if (close(logger_pipe[0]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
+        if (!error_close_fd(
+                logger_pipe[0],
                 "Logger: nie udało się zamknąć pierwotnego "
                 "deskryptora potoku."
-            );
-
+            )) {
             _exit(EXIT_FAILURE);
         }
 
         errno = 0;
         execvp(program_path, arguments);
 
-        report_system_error(
+        error_report_system(
             "Błąd systemowy execvp",
             "Logger: nie udało się uruchomić procesu loggera."
         );
@@ -286,24 +231,16 @@ static pid_t manager_start_logger(
         _exit(EXIT_FAILURE);
     }
 
-    errno = 0;
-
-    if (close(logger_pipe[0]) == -1) {
-        report_system_error(
-            "Błąd systemowy close",
-            "Kierownik: nie udało się zamknąć końca "
-            "odczytującego potoku loggera."
+    if (!error_close_fd(
+            logger_pipe[0],
+            "Kierownik: nie udało się zamknąć końca odczytującego "
+            "potoku loggera."
+        )) {
+        error_close_fd(
+            logger_pipe[1],
+            "Kierownik: nie udało się zamknąć końca zapisującego "
+            "potoku loggera."
         );
-
-        errno = 0;
-
-        if (close(logger_pipe[1]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
-                "Kierownik: nie udało się zamknąć końca "
-                "zapisującego potoku loggera."
-            );
-        }
 
         *log_write_fd = -1;
         return process_id;
@@ -334,7 +271,7 @@ static pid_t manager_start_role_process(
 
     errno = 0;
     if (pipe(role_pipe) == -1) {
-        report_system_error(
+        error_report_system(
             "Błąd systemowy pipe",
             "Kierownik: nie udało się utworzyć potoku dla roli."
         );
@@ -345,45 +282,37 @@ static pid_t manager_start_role_process(
     process_id = fork();
 
     if (process_id == -1) {
-        report_system_error(
+        error_report_system(
             "Błąd systemowy fork",
             "Kierownik: nie udało się utworzyć procesu roli."
         );
 
-        errno = 0;
-        if (close(role_pipe[0]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
-                "Kierownik: nie udało się zamknąć końca odczytującego "
-                "potoku roli."
-            );
-        }
+        error_close_fd(
+            role_pipe[0],
+            "Kierownik: nie udało się zamknąć końca odczytującego "
+            "potoku roli."
+        );
 
-        errno = 0;
-        if (close(role_pipe[1]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
-                "Kierownik: nie udało się zamknąć końca zapisującego "
-                "potoku roli."
-            );
-        }
+        error_close_fd(
+            role_pipe[1],
+            "Kierownik: nie udało się zamknąć końca zapisującego "
+            "potoku roli."
+        );
 
         return -1;
     }
 
     if (process_id == 0) {
-        errno = 0;
-        if (close(role_pipe[0]) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
+        if (!error_close_fd(
+                role_pipe[0],
                 "Rola: nie udało się zamknąć końca odczytującego potoku."
-            );
+            )) {
             _exit(EXIT_FAILURE);
         }
 
         errno = 0;
         if (dup2(role_pipe[1], STDOUT_FILENO) == -1) {
-            report_system_error(
+            error_report_system(
                 "Błąd systemowy dup2",
                 "Rola: nie udało się przekierować standardowego wyjścia."
             );
@@ -392,7 +321,7 @@ static pid_t manager_start_role_process(
 
         errno = 0;
         if (dup2(role_pipe[1], STDERR_FILENO) == -1) {
-            report_system_error(
+            error_report_system(
                 "Błąd systemowy dup2",
                 "Rola: nie udało się przekierować wyjścia diagnostycznego."
             );
@@ -401,13 +330,11 @@ static pid_t manager_start_role_process(
 
         if (role_pipe[1] != STDOUT_FILENO &&
             role_pipe[1] != STDERR_FILENO) {
-            errno = 0;
-            if (close(role_pipe[1]) == -1) {
-                report_system_error(
-                    "Błąd systemowy close",
+            if (!error_close_fd(
+                    role_pipe[1],
                     "Rola: nie udało się zamknąć pierwotnego deskryptora "
                     "potoku."
-                );
+                )) {
                 _exit(EXIT_FAILURE);
             }
         }
@@ -415,7 +342,7 @@ static pid_t manager_start_role_process(
         errno = 0;
         execvp(program_path, arguments);
 
-        report_system_error(
+        error_report_system(
             "Błąd systemowy execvp",
             "Rola: nie udało się uruchomić procedury procesu."
         );
@@ -423,13 +350,10 @@ static pid_t manager_start_role_process(
         _exit(EXIT_FAILURE);
     }
 
-    errno = 0;
-    if (close(role_pipe[1]) == -1) {
-        report_system_error(
-            "Błąd systemowy close",
-            "Kierownik: nie udało się zamknąć końca zapisującego potoku."
-        );
-    }
+    error_close_fd(
+        role_pipe[1],
+        "Kierownik: nie udało się zamknąć końca zapisującego potoku."
+    );
 
     *read_fd = role_pipe[0];
 
@@ -541,7 +465,7 @@ static int manager_wait_for_process(
     } while (waited_pid == -1 && errno == EINTR);
 
     if (waited_pid == -1) {
-        report_system_error(
+        error_report_system(
             "Błąd systemowy waitpid",
             "Kierownik: nie udało się odebrać zakończenia "
             "procesu potomnego."
@@ -651,7 +575,7 @@ static int manager_collect_role_output(
             }
 
             errno = error_number;
-            report_system_error(
+            error_report_system(
                 "Błąd systemowy read",
                 "Kierownik: nie udało się odebrać komunikatu roli."
             );
@@ -685,12 +609,9 @@ static int manager_collect_role_output(
             int error_number = errno;
 
             errno = error_number;
-            perror("Błąd systemowy fwrite");
-            fprintf(
-                stderr,
-                "Kierownik: nie udało się wyświetlić komunikatu "
-                "roli (errno=%d).\n",
-                error_number
+            error_report_system(
+                "Błąd systemowy fwrite",
+                "Kierownik: nie udało się wyświetlić komunikatu roli."
             );
             collection_result = 0;
         }
@@ -699,18 +620,19 @@ static int manager_collect_role_output(
             putchar('\n');
         }
 
-        if (!manager_flush_output()) {
+        if (!error_flush_stream(
+                stdout,
+                "Kierownik: nie udało się opróżnić bufora wyjścia."
+            )) {
             collection_result = 0;
         }
     }
 
-    errno = 0;
-    if (close(read_fd) == -1) {
-        report_system_error(
-            "Błąd systemowy close",
+    if (!error_close_fd(
+            read_fd,
             "Kierownik: nie udało się zamknąć końca odczytującego "
             "potoku roli."
-        );
+        )) {
         collection_result = 0;
     }
 
@@ -783,7 +705,10 @@ int manager_run(
         "Kierownik: uruchamiam osobny proces loggera.\n"
     );
 
-    if (!manager_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Kierownik: nie udało się opróżnić bufora wyjścia."
+        )) {
         simulation_result = EXIT_FAILURE;
     } else {
         logger_pid = manager_start_logger(
@@ -850,7 +775,10 @@ int manager_run(
         "Kierownik: tworzę proces kucharza przez fork().\n"
     );
 
-    if (!manager_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Kierownik: nie udało się opróżnić bufora wyjścia."
+        )) {
         simulation_result = EXIT_FAILURE;
     } else {
         cook_pid = manager_start_cook(
@@ -886,7 +814,10 @@ int manager_run(
                 "kucharza.\n"
             );
 
-            if (!manager_flush_output()) {
+            if (!error_flush_stream(
+                    stdout,
+                    "Kierownik: nie udało się opróżnić bufora wyjścia."
+                )) {
                 simulation_result = EXIT_FAILURE;
             }
 
@@ -930,7 +861,10 @@ int manager_run(
         MIN_CASHIERS
     );
 
-    if (!manager_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Kierownik: nie udało się opróżnić bufora wyjścia."
+        )) {
         simulation_result = EXIT_FAILURE;
     } else {
         for (index = 0; index < MIN_CASHIERS; index++) {
@@ -982,7 +916,10 @@ int manager_run(
             "Kierownik: oczekuję na zakończenie procesów kasowych.\n"
         );
 
-        if (!manager_flush_output()) {
+        if (!error_flush_stream(
+                stdout,
+                "Kierownik: nie udało się opróżnić bufora wyjścia."
+            )) {
             simulation_result = EXIT_FAILURE;
         }
 
@@ -1025,7 +962,10 @@ int manager_run(
         config->client_count
     );
 
-    if (!manager_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Kierownik: nie udało się opróżnić bufora wyjścia."
+        )) {
         simulation_result = EXIT_FAILURE;
     } else {
         for (index = 0; index < config->client_count; index++) {
@@ -1077,7 +1017,10 @@ int manager_run(
             "Kierownik: oczekuję na zakończenie procesów klientów.\n"
         );
 
-        if (!manager_flush_output()) {
+        if (!error_flush_stream(
+                stdout,
+                "Kierownik: nie udało się opróżnić bufora wyjścia."
+            )) {
             simulation_result = EXIT_FAILURE;
         }
 
@@ -1165,14 +1108,10 @@ int manager_run(
             simulation_result = EXIT_FAILURE;
         }
 
-        errno = 0;
-
-        if (close(logger_write_fd) == -1) {
-            report_system_error(
-                "Błąd systemowy close",
+        if (!error_close_fd(
+                logger_write_fd,
                 "Kierownik: nie udało się zamknąć potoku loggera."
-            );
-
+            )) {
             simulation_result = EXIT_FAILURE;
         }
 

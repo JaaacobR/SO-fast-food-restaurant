@@ -1,5 +1,7 @@
 #include "logger.h"
 
+#include "error.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -10,46 +12,6 @@
 enum {
     LOGGER_READ_BUFFER_SIZE = 4096
 };
-
-static void report_logger_error(
-    const char *operation,
-    const char *message
-)
-{
-    int error_number = errno;
-
-    errno = error_number;
-    perror(operation);
-
-    fprintf(
-        stderr,
-        "%s Kod errno: %d.\n",
-        message,
-        error_number
-    );
-}
-
-static int logger_flush_output(void)
-{
-    int error_number;
-
-    if (fflush(stdout) == EOF) {
-        error_number = errno;
-        errno = error_number;
-        perror("Błąd systemowy fflush");
-
-        fprintf(
-            stderr,
-            "Logger: nie udało się opróżnić bufora wyjścia "
-            "(errno=%d).\n",
-            error_number
-        );
-
-        return 0;
-    }
-
-    return 1;
-}
 
 static int logger_write_all(
     int file_descriptor,
@@ -78,7 +40,7 @@ static int logger_write_all(
 
             errno = error_number;
 
-            report_logger_error(
+            error_report_system(
                 "Błąd systemowy write",
                 "Logger: nie udało się zapisać danych do pliku."
             );
@@ -89,7 +51,7 @@ static int logger_write_all(
         if (result == 0) {
             errno = EIO;
 
-            report_logger_error(
+            error_report_system(
                 "Błąd systemowy write",
                 "Logger: zapis zwrócił zero bajtów."
             );
@@ -210,7 +172,7 @@ int logger_run(
     );
 
     if (log_file_descriptor == -1) {
-        report_logger_error(
+        error_report_system(
             "Błąd systemowy open",
             "Logger: nie udało się otworzyć pliku logu."
         );
@@ -223,7 +185,10 @@ int logger_run(
         log_file_path
     );
 
-    if (!logger_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Logger: nie udało się opróżnić bufora wyjścia."
+        )) {
         simulation_result = EXIT_FAILURE;
     }
 
@@ -246,7 +211,7 @@ int logger_run(
 
             errno = error_number;
 
-            report_logger_error(
+            error_report_system(
                 "Błąd systemowy read",
                 "Logger: nie udało się odczytać zdarzenia z potoku."
             );
@@ -269,14 +234,10 @@ int logger_run(
         }
     }
 
-    errno = 0;
-
-    if (close(log_file_descriptor) == -1) {
-        report_logger_error(
-            "Błąd systemowy close",
+    if (!error_close_fd(
+            log_file_descriptor,
             "Logger: nie udało się zamknąć pliku logu."
-        );
-
+        )) {
         simulation_result = EXIT_FAILURE;
     }
 
@@ -291,7 +252,10 @@ int logger_run(
         );
     }
 
-    if (!logger_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Logger: nie udało się opróżnić końcowego bufora wyjścia."
+        )) {
         simulation_result = EXIT_FAILURE;
     }
 

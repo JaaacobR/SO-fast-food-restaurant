@@ -1,28 +1,9 @@
 #include "cook.h"
 
-#include <errno.h>
+#include "error.h"
+
 #include <stdio.h>
 #include <stdlib.h>
-
-static int cook_flush_output(void)
-{
-    int error_number;
-
-    if (fflush(stdout) == EOF) {
-        error_number = errno;
-        errno = error_number;
-        perror("Błąd systemowy fflush");
-        fprintf(
-            stderr,
-            "Kucharz: nie udało się przekazać komunikatów "
-            "(errno=%d).\n",
-            error_number
-        );
-        return 0;
-    }
-
-    return 1;
-}
 
 int cook_run(void)
 {
@@ -32,7 +13,10 @@ int cook_run(void)
         "Kucharz: procedura początkowa zakończyła się pomyślnie.\n"
     );
 
-    if (!cook_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Kucharz: nie udało się przekazać komunikatów."
+        )) {
         return EXIT_FAILURE;
     }
 

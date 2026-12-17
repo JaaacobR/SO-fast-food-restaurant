@@ -1,5 +1,6 @@
 #include "cashier.h"
 
+#include "error.h"
 #include "roles.h"
 
 #include <errno.h>
@@ -80,26 +81,6 @@ int cashier_parse_invocation(
     return 1;
 }
 
-static int cashier_flush_output(void)
-{
-    int error_number;
-
-    if (fflush(stdout) == EOF) {
-        error_number = errno;
-        errno = error_number;
-        perror("Błąd systemowy fflush");
-        fprintf(
-            stderr,
-            "Kasa: nie udało się przekazać komunikatów "
-            "(errno=%d).\n",
-            error_number
-        );
-        return 0;
-    }
-
-    return 1;
-}
-
 int cashier_run(int cashier_number)
 {
     if (cashier_number < FIRST_CASHIER_NUMBER ||
@@ -124,7 +105,10 @@ int cashier_run(int cashier_number)
         cashier_number
     );
 
-    if (!cashier_flush_output()) {
+    if (!error_flush_stream(
+            stdout,
+            "Kasa: nie udało się przekazać komunikatów."
+        )) {
         return EXIT_FAILURE;
     }
 
