@@ -134,6 +134,7 @@ int shared_memory_create(
     key_t semaphore_key;
     int segment_id;
     int semaphore_id;
+    int index;
     void *attached_address;
     union shared_memory_semun semaphore_argument;
 
@@ -215,6 +216,13 @@ int shared_memory_create(
     memory->data = attached_address;
     memory->data->config = *config;
     memory->data->status = *initial_status;
+
+    for (index = 0; index < MENU_ITEM_COUNT; index++) {
+        memory->data->containers.current_stock[index] = 0;
+        memory->data->containers.maximum_capacity[index] =
+            config->container_capacity[index];
+    }
+
     memory->data->update_number = 1UL;
 
     errno = 0;

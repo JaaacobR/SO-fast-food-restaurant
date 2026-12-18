@@ -29,8 +29,14 @@ typedef struct {
 } RestaurantStatus;
 
 typedef struct {
+    int current_stock[MENU_ITEM_COUNT];
+    int maximum_capacity[MENU_ITEM_COUNT];
+} RestaurantContainers;
+
+typedef struct {
     RestaurantConfig config;
     RestaurantStatus status;
+    RestaurantContainers containers;
     unsigned long update_number;
 } RestaurantSharedData;
 

@@ -35,13 +35,37 @@ static const char *lifecycle_state_name(
     return "nieznany";
 }
 
+static const char *container_product_name(
+    int container_index
+)
+{
+    static const char *const product_names[MENU_ITEM_COUNT] = {
+        "D1", "D2", "D3", "D4", "D5", "D6",
+        "N1", "N2", "N3"
+    };
+
+    if (container_index < 0 ||
+        container_index >= MENU_ITEM_COUNT) {
+        return "nieznany";
+    }
+
+    return product_names[container_index];
+}
+
 static int manager_report_state(
     const RestaurantStatus *status,
     const RestaurantConfig *config,
     SharedMemory *memory
 )
 {
+    RestaurantSharedData snapshot;
+    int index;
+
     if (!shared_memory_publish_status(memory, status)) {
+        return 0;
+    }
+
+    if (!shared_memory_read_snapshot(memory, &snapshot)) {
         return 0;
     }
 
@@ -73,6 +97,18 @@ static int manager_report_state(
         status->customers_inside,
         status->active_logger
     );
+
+    printf("  Stan pojemników:\n");
+
+    for (index = 0; index < MENU_ITEM_COUNT; index++) {
+        printf(
+            "    P%d (%s): %d/%d.\n",
+            index + 1,
+            container_product_name(index),
+            snapshot.containers.current_stock[index],
+            snapshot.containers.maximum_capacity[index]
+        );
+    }
 
     return 1;
 }
