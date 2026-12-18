@@ -6,6 +6,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+enum {
+    MIN_PRODUCTION_ATTEMPTS = MENU_ITEM_COUNT,
+    MAX_PRODUCTION_ATTEMPTS = MENU_ITEM_COUNT * 3
+};
+
+static const char *cook_product_name(
+    int product_index
+)
+{
+    static const char *const product_names[MENU_ITEM_COUNT] = {
+        "D1", "D2", "D3", "D4", "D5", "D6",
+        "N1", "N2", "N3"
+    };
+
+    if (product_index < 0 || product_index >= MENU_ITEM_COUNT) {
+        return "nieznany";
+    }
+
+    return product_names[product_index];
+}
+
 int cook_run(const char *program_path)
 {
     SharedMemory shared_memory = {
@@ -15,6 +36,8 @@ int cook_run(const char *program_path)
     };
     RestaurantSharedData snapshot;
     int procedure_result = EXIT_SUCCESS;
+    int production_attempts;
+    int attempt;
 
     if (program_path == NULL || *program_path == '\0') {
         fprintf(
@@ -44,12 +67,62 @@ int cook_run(const char *program_path)
     printf("Kucharz: proces potomny rozpoczął procedurę początkową.\n");
     printf(
         "Kucharz: odczytano wspólną konfigurację, pojemność P1 wynosi %d.\n",
-        snapshot.config.container_capacity[0]
+        snapshot.containers.maximum_capacity[0]
     );
     printf("Kucharz: sprawdzam gotowość stanowiska kuchennego.\n");
     printf(
         "Kucharz: procedura początkowa zakończyła się pomyślnie.\n"
     );
+
+    srand(snapshot.config.random_seed);
+    production_attempts = MIN_PRODUCTION_ATTEMPTS +
+        rand() % (MAX_PRODUCTION_ATTEMPTS - MIN_PRODUCTION_ATTEMPTS + 1);
+
+    printf(
+        "Kucharz: rozpoczynam losową produkcję, liczba prób: %d.\n",
+        production_attempts
+    );
+
+    for (attempt = 0; attempt < production_attempts; attempt++) {
+        int product_index = rand() % MENU_ITEM_COUNT;
+        SharedMemoryProductionResult production_result;
+
+        production_result = shared_memory_produce_product(
+            &shared_memory,
+            product_index
+        );
+
+        if (production_result == SHARED_MEMORY_PRODUCTION_ERROR) {
+            procedure_result = EXIT_FAILURE;
+            break;
+        }
+
+        if (production_result == SHARED_MEMORY_PRODUCTION_FULL) {
+            printf(
+                "Kucharz: pojemnik P%d (%s) jest pełny; pomijam "
+                "produkcję.\n",
+                product_index + 1,
+                cook_product_name(product_index)
+            );
+            continue;
+        }
+
+        if (!shared_memory_read_snapshot(
+                &shared_memory,
+                &snapshot
+            )) {
+            procedure_result = EXIT_FAILURE;
+            break;
+        }
+
+        printf(
+            "Kucharz: wyprodukowano %s i odłożono do P%d; stan %d/%d.\n",
+            cook_product_name(product_index),
+            product_index + 1,
+            snapshot.containers.current_stock[product_index],
+            snapshot.containers.maximum_capacity[product_index]
+        );
+    }
 
     if (!error_flush_stream(
             stdout,

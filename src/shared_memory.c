@@ -473,6 +473,54 @@ int shared_memory_read_snapshot(
     return operation_result;
 }
 
+SharedMemoryProductionResult shared_memory_produce_product(
+    SharedMemory *memory,
+    int product_index
+)
+{
+    SharedMemoryProductionResult production_result;
+    int current_stock;
+    int maximum_capacity;
+
+    if (product_index < 0 || product_index >= MENU_ITEM_COUNT) {
+        fprintf(
+            stderr,
+            "Błąd kucharza: nieprawidłowy indeks produktu.\n"
+        );
+        return SHARED_MEMORY_PRODUCTION_ERROR;
+    }
+
+    if (!shared_memory_lock(memory)) {
+        return SHARED_MEMORY_PRODUCTION_ERROR;
+    }
+
+    current_stock = memory->data->containers.current_stock[product_index];
+    maximum_capacity =
+        memory->data->containers.maximum_capacity[product_index];
+
+    if (current_stock < 0 || maximum_capacity < 1 ||
+        current_stock > maximum_capacity) {
+        fprintf(
+            stderr,
+            "Błąd pamięci współdzielonej: nieprawidłowy stan "
+            "pojemnika.\n"
+        );
+        production_result = SHARED_MEMORY_PRODUCTION_ERROR;
+    } else if (current_stock == maximum_capacity) {
+        production_result = SHARED_MEMORY_PRODUCTION_FULL;
+    } else {
+        memory->data->containers.current_stock[product_index]++;
+        memory->data->update_number++;
+        production_result = SHARED_MEMORY_PRODUCTION_ADDED;
+    }
+
+    if (!shared_memory_unlock(memory)) {
+        production_result = SHARED_MEMORY_PRODUCTION_ERROR;
+    }
+
+    return production_result;
+}
+
 int shared_memory_enter_restaurant(
     SharedMemory *memory
 )
