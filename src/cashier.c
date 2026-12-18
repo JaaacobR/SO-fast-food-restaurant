@@ -9,6 +9,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum {
+    CASHIER_PRODUCT_ATTEMPTS = 3
+};
+
+static const char *cashier_product_name(
+    int product_index
+)
+{
+    static const char *const product_names[MENU_ITEM_COUNT] = {
+        "D1", "D2", "D3", "D4", "D5", "D6",
+        "N1", "N2", "N3"
+    };
+
+    if (product_index < 0 || product_index >= MENU_ITEM_COUNT) {
+        return "nieznany";
+    }
+
+    return product_names[product_index];
+}
+
 static int parse_cashier_number(
     const char *text,
     int *cashier_number
@@ -148,6 +168,58 @@ int cashier_run(
         "Kasa %d: stanowisko jest gotowe do pracy.\n",
         cashier_number
     );
+
+    srand(
+        snapshot.config.random_seed +
+        (unsigned int)cashier_number
+    );
+
+    printf(
+        "Kasa %d: rozpoczynam atomowe pobieranie produktów.\n",
+        cashier_number
+    );
+
+    for (int attempt = 0; attempt < CASHIER_PRODUCT_ATTEMPTS; attempt++) {
+        int product_index = rand() % MENU_ITEM_COUNT;
+        SharedMemoryConsumptionResult consumption_result;
+
+        consumption_result = shared_memory_take_product(
+            &shared_memory,
+            product_index
+        );
+
+        if (consumption_result == SHARED_MEMORY_CONSUMPTION_ERROR) {
+            procedure_result = EXIT_FAILURE;
+            break;
+        }
+
+        if (consumption_result == SHARED_MEMORY_CONSUMPTION_EMPTY) {
+            printf(
+                "Kasa %d: brak produktu %s w pojemniku P%d.\n",
+                cashier_number,
+                cashier_product_name(product_index),
+                product_index + 1
+            );
+            continue;
+        }
+
+        if (!shared_memory_read_snapshot(
+                &shared_memory,
+                &snapshot
+            )) {
+            procedure_result = EXIT_FAILURE;
+            break;
+        }
+
+        printf(
+            "Kasa %d: wydano %s z pojemnika P%d; stan %d/%d.\n",
+            cashier_number,
+            cashier_product_name(product_index),
+            product_index + 1,
+            snapshot.containers.current_stock[product_index],
+            snapshot.containers.maximum_capacity[product_index]
+        );
+    }
 
     if (!error_flush_stream(
             stdout,

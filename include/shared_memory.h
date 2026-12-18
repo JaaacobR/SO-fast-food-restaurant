@@ -52,6 +52,12 @@ typedef enum {
     SHARED_MEMORY_PRODUCTION_ADDED = 1
 } SharedMemoryProductionResult;
 
+typedef enum {
+    SHARED_MEMORY_CONSUMPTION_ERROR = -1,
+    SHARED_MEMORY_CONSUMPTION_EMPTY = 0,
+    SHARED_MEMORY_CONSUMPTION_TAKEN = 1
+} SharedMemoryConsumptionResult;
+
 int shared_memory_create(
     const char *key_path,
     const RestaurantConfig *config,
@@ -75,6 +81,11 @@ int shared_memory_read_snapshot(
 );
 
 SharedMemoryProductionResult shared_memory_produce_product(
+    SharedMemory *memory,
+    int product_index
+);
+
+SharedMemoryConsumptionResult shared_memory_take_product(
     SharedMemory *memory,
     int product_index
 );
