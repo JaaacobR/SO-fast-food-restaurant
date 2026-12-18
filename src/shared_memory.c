@@ -61,13 +61,16 @@ static int shared_memory_validate(
     return 1;
 }
 
-static int shared_memory_lock(
-    SharedMemory *memory
+static int shared_memory_change_semaphore(
+    SharedMemory *memory,
+    unsigned short semaphore_index,
+    short semaphore_change,
+    const char *error_message
 )
 {
     struct sembuf operation = {
-        .sem_num = SHARED_MEMORY_MUTEX_INDEX,
-        .sem_op = -1,
+        .sem_num = semaphore_index,
+        .sem_op = semaphore_change,
         .sem_flg = SEM_UNDO
     };
     int operation_result;
@@ -88,7 +91,7 @@ static int shared_memory_lock(
     if (operation_result == -1) {
         error_report_system(
             "Błąd systemowy semop",
-            "Pamięć współdzielona: nie udało się zająć semafora."
+            error_message
         );
         return 0;
     }
@@ -96,39 +99,28 @@ static int shared_memory_lock(
     return 1;
 }
 
+static int shared_memory_lock(
+    SharedMemory *memory
+)
+{
+    return shared_memory_change_semaphore(
+        memory,
+        SHARED_MEMORY_MUTEX_INDEX,
+        -1,
+        "Pamięć współdzielona: nie udało się zająć semafora."
+    );
+}
+
 static int shared_memory_unlock(
     SharedMemory *memory
 )
 {
-    struct sembuf operation = {
-        .sem_num = SHARED_MEMORY_MUTEX_INDEX,
-        .sem_op = 1,
-        .sem_flg = SEM_UNDO
-    };
-    int operation_result;
-
-    if (!shared_memory_validate(memory)) {
-        return 0;
-    }
-
-    do {
-        errno = 0;
-        operation_result = semop(
-            memory->semaphore_id,
-            &operation,
-            1
-        );
-    } while (operation_result == -1 && errno == EINTR);
-
-    if (operation_result == -1) {
-        error_report_system(
-            "Błąd systemowy semop",
-            "Pamięć współdzielona: nie udało się zwolnić semafora."
-        );
-        return 0;
-    }
-
-    return 1;
+    return shared_memory_change_semaphore(
+        memory,
+        SHARED_MEMORY_MUTEX_INDEX,
+        1,
+        "Pamięć współdzielona: nie udało się zwolnić semafora."
+    );
 }
 
 int shared_memory_create(
@@ -149,6 +141,15 @@ int shared_memory_create(
         fprintf(
             stderr,
             "Błąd pamięci współdzielonej: brak danych inicjalizacyjnych.\n"
+        );
+        return 0;
+    }
+
+    if (config->max_customers < 1) {
+        fprintf(
+            stderr,
+            "Błąd pamięci współdzielonej: pojemność restauracji "
+            "musi być dodatnia.\n"
         );
         return 0;
     }
@@ -276,6 +277,40 @@ int shared_memory_create(
                 stderr,
                 "Pamięć współdzielona: nie udało się usunąć IPC "
                 "po błędzie semctl().\n"
+            );
+        }
+
+        return 0;
+    }
+
+    semaphore_argument.value = config->max_customers;
+
+    errno = 0;
+    if (semctl(
+            semaphore_id,
+            SHARED_MEMORY_CAPACITY_INDEX,
+            SETVAL,
+            semaphore_argument
+        ) == -1) {
+        error_report_system(
+            "Błąd systemowy semctl",
+            "Pamięć współdzielona: nie udało się ustawić limitu "
+            "klientów."
+        );
+
+        if (!shared_memory_detach(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się odłączyć segmentu "
+                "po błędzie limitu klientów.\n"
+            );
+        }
+
+        if (!shared_memory_remove(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się usunąć IPC "
+                "po błędzie limitu klientów.\n"
             );
         }
 
@@ -428,6 +463,32 @@ int shared_memory_read_snapshot(
     }
 
     return operation_result;
+}
+
+int shared_memory_enter_restaurant(
+    SharedMemory *memory
+)
+{
+    return shared_memory_change_semaphore(
+        memory,
+        SHARED_MEMORY_CAPACITY_INDEX,
+        -1,
+        "Pamięć współdzielona: nie udało się zarezerwować miejsca "
+        "dla klienta."
+    );
+}
+
+int shared_memory_leave_restaurant(
+    SharedMemory *memory
+)
+{
+    return shared_memory_change_semaphore(
+        memory,
+        SHARED_MEMORY_CAPACITY_INDEX,
+        1,
+        "Pamięć współdzielona: nie udało się zwolnić miejsca "
+        "dla klienta."
+    );
 }
 
 int shared_memory_detach(

@@ -93,6 +93,7 @@ int client_run(
     };
     RestaurantSharedData snapshot;
     int procedure_result = EXIT_SUCCESS;
+    int entered_restaurant = 0;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
@@ -130,6 +131,18 @@ int client_run(
         return EXIT_FAILURE;
     }
 
+    if (!shared_memory_enter_restaurant(&shared_memory)) {
+        fprintf(
+            stderr,
+            "Klient %d: nie udało się wejść do restauracji.\n",
+            client_number
+        );
+        shared_memory_detach(&shared_memory);
+        return EXIT_FAILURE;
+    }
+
+    entered_restaurant = 1;
+
     printf(
         "Klient %d: proces potomny rozpoczął procedurę wejścia "
         "do restauracji.\n",
@@ -140,6 +153,11 @@ int client_run(
         client_number,
         snapshot.config.open_hour,
         snapshot.config.close_hour
+    );
+    printf(
+        "Klient %d: wszedł do restauracji; limit wynosi %d osób.\n",
+        client_number,
+        snapshot.config.max_customers
     );
     printf(
         "Klient %d: wykonuję początkową procedurę klienta.\n",
@@ -155,6 +173,11 @@ int client_run(
             stdout,
             "Klient: nie udało się przekazać komunikatów."
         )) {
+        procedure_result = EXIT_FAILURE;
+    }
+
+    if (entered_restaurant &&
+        !shared_memory_leave_restaurant(&shared_memory)) {
         procedure_result = EXIT_FAILURE;
     }
 
