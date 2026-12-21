@@ -1,6 +1,7 @@
 #include "client.h"
 
 #include "error.h"
+#include "roles.h"
 #include "shared_memory.h"
 
 #include <errno.h>
@@ -22,6 +23,28 @@ static const char *client_product_name(
     }
 
     return product_names[product_index];
+}
+
+static int client_payment_is_valid(
+    const RestaurantQueueMessage *payment,
+    int client_number,
+    int expected_item_count
+)
+{
+    if (payment == NULL ||
+        payment->message_type !=
+            shared_memory_client_response_type(client_number) ||
+        payment->kind != RESTAURANT_MESSAGE_PAYMENT ||
+        payment->client_number != client_number ||
+        payment->item_count != expected_item_count ||
+        payment->payment_accepted != 1 ||
+        payment->total_price_cents <= 0 ||
+        payment->cashier_number < FIRST_CASHIER_NUMBER ||
+        payment->cashier_number > MAX_CASHIERS) {
+        return 0;
+    }
+
+    return 1;
 }
 
 static int parse_client_number(
@@ -115,6 +138,7 @@ int client_run(
         .client_number = client_number,
         .item_count = 0
     };
+    RestaurantQueueMessage payment;
     int procedure_result = EXIT_SUCCESS;
     int entered_restaurant = 0;
 
@@ -217,6 +241,39 @@ int client_run(
         }
 
         printf(".\n");
+
+        if (!shared_memory_receive_message(
+                &shared_memory,
+                &payment,
+                shared_memory_client_response_type(client_number)
+            )) {
+            fprintf(
+                stderr,
+                "Klient %d: nie udało się odebrać potwierdzenia płatności.\n",
+                client_number
+            );
+            procedure_result = EXIT_FAILURE;
+        } else if (!client_payment_is_valid(
+                &payment,
+                client_number,
+                order.item_count
+            )) {
+            fprintf(
+                stderr,
+                "Klient %d: kasa nie potwierdziła poprawnej płatności.\n",
+                client_number
+            );
+            procedure_result = EXIT_FAILURE;
+        } else {
+            printf(
+                "Klient %d: kasa %d naliczyła %d.%02d zł; "
+                "płatność została zaakceptowana.\n",
+                client_number,
+                payment.cashier_number,
+                payment.total_price_cents / 100,
+                payment.total_price_cents % 100
+            );
+        }
     }
 
     printf(

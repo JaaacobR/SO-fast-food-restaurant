@@ -642,6 +642,7 @@ int shared_memory_send_message(
     const RestaurantQueueMessage *message
 )
 {
+    long expected_message_type;
     size_t message_size;
 
     if (!shared_memory_validate(memory) || message == NULL) {
@@ -652,9 +653,19 @@ int shared_memory_send_message(
         return 0;
     }
 
-    if (message->message_type != RESTAURANT_QUEUE_MESSAGE_TYPE ||
+    expected_message_type = RESTAURANT_QUEUE_MESSAGE_TYPE;
+
+    if (message->kind == RESTAURANT_MESSAGE_PAYMENT) {
+        expected_message_type = shared_memory_client_response_type(
+            message->client_number
+        );
+    }
+
+    if (expected_message_type < 1 ||
+        message->message_type != expected_message_type ||
         (message->kind != RESTAURANT_MESSAGE_ORDER &&
-         message->kind != RESTAURANT_MESSAGE_SHUTDOWN)) {
+         message->kind != RESTAURANT_MESSAGE_SHUTDOWN &&
+         message->kind != RESTAURANT_MESSAGE_PAYMENT)) {
         fprintf(
             stderr,
             "Błąd kolejki komunikatów: nieprawidłowy typ komunikatu.\n"
@@ -687,6 +698,21 @@ int shared_memory_send_message(
         }
     }
 
+    if (message->kind == RESTAURANT_MESSAGE_PAYMENT &&
+        (message->item_count < 1 ||
+         message->item_count > RESTAURANT_QUEUE_ITEM_LIMIT ||
+         message->total_price_cents < 0 ||
+         (message->payment_accepted != 0 &&
+          message->payment_accepted != 1) ||
+         message->cashier_number < 1)) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowe potwierdzenie "
+            "płatności.\n"
+        );
+        return 0;
+    }
+
     message_size = sizeof(RestaurantQueueMessage) - sizeof(long);
 
     for (;;) {
@@ -711,15 +737,26 @@ int shared_memory_send_message(
     }
 }
 
+long shared_memory_client_response_type(int client_number)
+{
+    if (client_number < 1) {
+        return -1;
+    }
+
+    return RESTAURANT_QUEUE_RESPONSE_TYPE_BASE + client_number;
+}
+
 int shared_memory_receive_message(
     SharedMemory *memory,
-    RestaurantQueueMessage *message
+    RestaurantQueueMessage *message,
+    long message_type
 )
 {
     size_t message_size;
     ssize_t received_size;
 
-    if (!shared_memory_validate(memory) || message == NULL) {
+    if (!shared_memory_validate(memory) || message == NULL ||
+        message_type < 1) {
         fprintf(
             stderr,
             "Błąd kolejki komunikatów: nieprawidłowe dane odbioru.\n"
@@ -735,12 +772,12 @@ int shared_memory_receive_message(
             memory->message_queue_id,
             message,
             message_size,
-            0,
+            message_type,
             0
         );
 
         if (received_size >= 0) {
-            if (message->message_type != RESTAURANT_QUEUE_MESSAGE_TYPE) {
+            if (message->message_type != message_type) {
                 fprintf(
                     stderr,
                     "Błąd kolejki komunikatów: otrzymano nieznany typ "

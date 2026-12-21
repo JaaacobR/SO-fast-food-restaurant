@@ -194,7 +194,8 @@ int cashier_run(
 
         if (!shared_memory_receive_message(
                 &shared_memory,
-                &message
+                &message,
+                RESTAURANT_QUEUE_MESSAGE_TYPE
             )) {
             procedure_result = EXIT_FAILURE;
             break;
@@ -220,9 +221,14 @@ int cashier_run(
 
         processed_orders++;
 
+        int total_price_cents = 0;
+        int order_successful = 1;
+
         for (int index = 0; index < message.item_count; index++) {
             int product_index = message.product_indices[index];
             SharedMemoryConsumptionResult consumption_result;
+
+            total_price_cents += snapshot.config.price_cents[product_index];
 
             consumption_result = shared_memory_take_product(
                 &shared_memory,
@@ -230,7 +236,7 @@ int cashier_run(
             );
 
             if (consumption_result == SHARED_MEMORY_CONSUMPTION_ERROR) {
-                procedure_result = EXIT_FAILURE;
+                order_successful = 0;
                 break;
             }
 
@@ -242,7 +248,25 @@ int cashier_run(
             issued_products++;
         }
 
-        if (procedure_result != EXIT_SUCCESS) {
+        RestaurantQueueMessage payment = {
+            .message_type = shared_memory_client_response_type(
+                message.client_number
+            ),
+            .kind = RESTAURANT_MESSAGE_PAYMENT,
+            .client_number = message.client_number,
+            .item_count = message.item_count,
+            .total_price_cents = order_successful ? total_price_cents : 0,
+            .payment_accepted = order_successful,
+            .cashier_number = cashier_number
+        };
+
+        if (!shared_memory_send_message(&shared_memory, &payment)) {
+            procedure_result = EXIT_FAILURE;
+            break;
+        }
+
+        if (!order_successful) {
+            procedure_result = EXIT_FAILURE;
             break;
         }
     }

@@ -14,6 +14,7 @@ enum {
 
 enum {
     RESTAURANT_QUEUE_MESSAGE_TYPE = 1,
+    RESTAURANT_QUEUE_RESPONSE_TYPE_BASE = 1000,
     RESTAURANT_QUEUE_ITEM_LIMIT = 3
 };
 
@@ -67,7 +68,8 @@ typedef enum {
 
 typedef enum {
     RESTAURANT_MESSAGE_ORDER = 1,
-    RESTAURANT_MESSAGE_SHUTDOWN = 2
+    RESTAURANT_MESSAGE_SHUTDOWN = 2,
+    RESTAURANT_MESSAGE_PAYMENT = 3
 } RestaurantMessageKind;
 
 typedef struct {
@@ -76,6 +78,9 @@ typedef struct {
     int client_number;
     int item_count;
     int product_indices[RESTAURANT_QUEUE_ITEM_LIMIT];
+    int total_price_cents;
+    int payment_accepted;
+    int cashier_number;
 } RestaurantQueueMessage;
 
 int shared_memory_create(
@@ -115,9 +120,12 @@ int shared_memory_send_message(
     const RestaurantQueueMessage *message
 );
 
+long shared_memory_client_response_type(int client_number);
+
 int shared_memory_receive_message(
     SharedMemory *memory,
-    RestaurantQueueMessage *message
+    RestaurantQueueMessage *message,
+    long message_type
 );
 
 int shared_memory_enter_restaurant(
