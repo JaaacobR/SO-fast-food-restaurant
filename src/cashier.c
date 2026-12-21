@@ -40,6 +40,36 @@ static int cashier_message_is_valid(
     return 1;
 }
 
+static int cashier_order_decision_is_valid(
+    const RestaurantQueueMessage *decision,
+    int client_number,
+    int item_count,
+    int cashier_number
+)
+{
+    if (decision == NULL ||
+        decision->message_type !=
+            shared_memory_cashier_request_type(cashier_number) ||
+        decision->client_number != client_number ||
+        decision->item_count != item_count ||
+        decision->cashier_number != cashier_number ||
+        (decision->kind != RESTAURANT_MESSAGE_ORDER_CHANGE &&
+         decision->kind != RESTAURANT_MESSAGE_ORDER_CANCEL)) {
+        return 0;
+    }
+
+    if (decision->kind == RESTAURANT_MESSAGE_ORDER_CHANGE) {
+        for (int index = 0; index < decision->item_count; index++) {
+            if (decision->product_indices[index] < 0 ||
+                decision->product_indices[index] >= MENU_ITEM_COUNT) {
+                return 0;
+            }
+        }
+    }
+
+    return 1;
+}
+
 static int parse_cashier_number(
     const char *text,
     int *cashier_number
@@ -221,42 +251,104 @@ int cashier_run(
 
         processed_orders++;
 
+        RestaurantQueueMessage current_order = message;
         int total_price_cents = 0;
+        int order_cancelled = 0;
         int order_successful = 1;
 
-        for (int index = 0; index < message.item_count; index++) {
-            int product_index = message.product_indices[index];
-            SharedMemoryConsumptionResult consumption_result;
+        for (int index = 0; index < current_order.item_count; index++) {
+            for (;;) {
+                int product_index = current_order.product_indices[index];
+                SharedMemoryConsumptionResult consumption_result;
 
-            total_price_cents += snapshot.config.price_cents[product_index];
+                consumption_result = shared_memory_take_product(
+                    &shared_memory,
+                    product_index
+                );
 
-            consumption_result = shared_memory_take_product(
-                &shared_memory,
-                product_index
-            );
+                if (consumption_result ==
+                    SHARED_MEMORY_CONSUMPTION_ERROR) {
+                    order_successful = 0;
+                    break;
+                }
 
-            if (consumption_result == SHARED_MEMORY_CONSUMPTION_ERROR) {
-                order_successful = 0;
+                if (consumption_result ==
+                    SHARED_MEMORY_CONSUMPTION_TAKEN) {
+                    total_price_cents +=
+                        snapshot.config.price_cents[product_index];
+                    issued_products++;
+                    break;
+                }
+
+                missing_products++;
+
+                RestaurantQueueMessage request = {
+                    .message_type = shared_memory_client_response_type(
+                        current_order.client_number
+                    ),
+                    .kind = RESTAURANT_MESSAGE_REPLACEMENT_REQUEST,
+                    .client_number = current_order.client_number,
+                    .item_count = current_order.item_count,
+                    .cashier_number = cashier_number,
+                    .requested_product_index = product_index,
+                    .order_position = index
+                };
+                RestaurantQueueMessage decision;
+
+                if (!shared_memory_send_message(
+                        &shared_memory,
+                        &request
+                    ) ||
+                    !shared_memory_receive_message(
+                        &shared_memory,
+                        &decision,
+                        shared_memory_cashier_request_type(
+                            cashier_number
+                        )
+                    )) {
+                    order_successful = 0;
+                    break;
+                }
+
+                if (!cashier_order_decision_is_valid(
+                        &decision,
+                        current_order.client_number,
+                        current_order.item_count,
+                        cashier_number
+                    )) {
+                    fprintf(
+                        stderr,
+                        "Kasa %d: otrzymano nieprawidłową decyzję "
+                        "klienta.\n",
+                        cashier_number
+                    );
+                    order_successful = 0;
+                    break;
+                }
+
+                if (decision.kind == RESTAURANT_MESSAGE_ORDER_CANCEL) {
+                    order_cancelled = 1;
+                    break;
+                }
+
+                current_order = decision;
+            }
+
+            if (!order_successful || order_cancelled) {
                 break;
             }
-
-            if (consumption_result == SHARED_MEMORY_CONSUMPTION_EMPTY) {
-                missing_products++;
-                continue;
-            }
-
-            issued_products++;
         }
 
         RestaurantQueueMessage payment = {
             .message_type = shared_memory_client_response_type(
-                message.client_number
+                current_order.client_number
             ),
             .kind = RESTAURANT_MESSAGE_PAYMENT,
-            .client_number = message.client_number,
-            .item_count = message.item_count,
-            .total_price_cents = order_successful ? total_price_cents : 0,
-            .payment_accepted = order_successful,
+            .client_number = current_order.client_number,
+            .item_count = current_order.item_count,
+            .total_price_cents =
+                order_successful && !order_cancelled ? total_price_cents : 0,
+            .payment_accepted = order_successful && !order_cancelled,
             .cashier_number = cashier_number
         };
 

@@ -655,9 +655,15 @@ int shared_memory_send_message(
 
     expected_message_type = RESTAURANT_QUEUE_MESSAGE_TYPE;
 
-    if (message->kind == RESTAURANT_MESSAGE_PAYMENT) {
+    if (message->kind == RESTAURANT_MESSAGE_PAYMENT ||
+        message->kind == RESTAURANT_MESSAGE_REPLACEMENT_REQUEST) {
         expected_message_type = shared_memory_client_response_type(
             message->client_number
+        );
+    } else if (message->kind == RESTAURANT_MESSAGE_ORDER_CHANGE ||
+               message->kind == RESTAURANT_MESSAGE_ORDER_CANCEL) {
+        expected_message_type = shared_memory_cashier_request_type(
+            message->cashier_number
         );
     }
 
@@ -665,7 +671,10 @@ int shared_memory_send_message(
         message->message_type != expected_message_type ||
         (message->kind != RESTAURANT_MESSAGE_ORDER &&
          message->kind != RESTAURANT_MESSAGE_SHUTDOWN &&
-         message->kind != RESTAURANT_MESSAGE_PAYMENT)) {
+         message->kind != RESTAURANT_MESSAGE_PAYMENT &&
+         message->kind != RESTAURANT_MESSAGE_REPLACEMENT_REQUEST &&
+         message->kind != RESTAURANT_MESSAGE_ORDER_CHANGE &&
+         message->kind != RESTAURANT_MESSAGE_ORDER_CANCEL)) {
         fprintf(
             stderr,
             "Błąd kolejki komunikatów: nieprawidłowy typ komunikatu.\n"
@@ -673,7 +682,8 @@ int shared_memory_send_message(
         return 0;
     }
 
-    if (message->kind == RESTAURANT_MESSAGE_ORDER &&
+    if ((message->kind == RESTAURANT_MESSAGE_ORDER ||
+         message->kind == RESTAURANT_MESSAGE_ORDER_CHANGE) &&
         (message->client_number < 1 ||
          message->item_count < 1 ||
          message->item_count > RESTAURANT_QUEUE_ITEM_LIMIT)) {
@@ -684,7 +694,8 @@ int shared_memory_send_message(
         return 0;
     }
 
-    if (message->kind == RESTAURANT_MESSAGE_ORDER) {
+    if (message->kind == RESTAURANT_MESSAGE_ORDER ||
+        message->kind == RESTAURANT_MESSAGE_ORDER_CHANGE) {
         for (int index = 0; index < message->item_count; index++) {
             if (message->product_indices[index] < 0 ||
                 message->product_indices[index] >= MENU_ITEM_COUNT) {
@@ -696,6 +707,36 @@ int shared_memory_send_message(
                 return 0;
             }
         }
+    }
+
+    if ((message->kind == RESTAURANT_MESSAGE_ORDER_CHANGE ||
+         message->kind == RESTAURANT_MESSAGE_ORDER_CANCEL) &&
+        (message->client_number < 1 ||
+         message->item_count < 1 ||
+         message->item_count > RESTAURANT_QUEUE_ITEM_LIMIT ||
+         message->cashier_number < 1)) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowa odpowiedź klienta.\n"
+        );
+        return 0;
+    }
+
+    if (message->kind == RESTAURANT_MESSAGE_REPLACEMENT_REQUEST &&
+        (message->client_number < 1 ||
+         message->item_count < 1 ||
+         message->item_count > RESTAURANT_QUEUE_ITEM_LIMIT ||
+         message->requested_product_index < 0 ||
+         message->requested_product_index >= MENU_ITEM_COUNT ||
+         message->order_position < 0 ||
+         message->order_position >= message->item_count ||
+         message->cashier_number < 1)) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowa propozycja "
+            "zamiennika.\n"
+        );
+        return 0;
     }
 
     if (message->kind == RESTAURANT_MESSAGE_PAYMENT &&
@@ -744,6 +785,15 @@ long shared_memory_client_response_type(int client_number)
     }
 
     return RESTAURANT_QUEUE_RESPONSE_TYPE_BASE + client_number;
+}
+
+long shared_memory_cashier_request_type(int cashier_number)
+{
+    if (cashier_number < 1) {
+        return -1;
+    }
+
+    return RESTAURANT_QUEUE_CASHIER_TYPE_BASE + cashier_number;
 }
 
 int shared_memory_receive_message(
