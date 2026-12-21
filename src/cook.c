@@ -32,6 +32,7 @@ int cook_run(const char *program_path)
     SharedMemory shared_memory = {
         .segment_id = -1,
         .semaphore_id = -1,
+        .message_queue_id = -1,
         .data = NULL
     };
     RestaurantSharedData snapshot;

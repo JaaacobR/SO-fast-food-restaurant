@@ -9,24 +9,35 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum {
-    CASHIER_PRODUCT_ATTEMPTS = 3
-};
-
-static const char *cashier_product_name(
-    int product_index
+static int cashier_message_is_valid(
+    const RestaurantQueueMessage *message
 )
 {
-    static const char *const product_names[MENU_ITEM_COUNT] = {
-        "D1", "D2", "D3", "D4", "D5", "D6",
-        "N1", "N2", "N3"
-    };
+    int index;
 
-    if (product_index < 0 || product_index >= MENU_ITEM_COUNT) {
-        return "nieznany";
+    if (message == NULL) {
+        return 0;
     }
 
-    return product_names[product_index];
+    if (message->kind == RESTAURANT_MESSAGE_SHUTDOWN) {
+        return message->item_count == 0;
+    }
+
+    if (message->kind != RESTAURANT_MESSAGE_ORDER ||
+        message->client_number < 1 ||
+        message->item_count < 1 ||
+        message->item_count > RESTAURANT_QUEUE_ITEM_LIMIT) {
+        return 0;
+    }
+
+    for (index = 0; index < message->item_count; index++) {
+        if (message->product_indices[index] < 0 ||
+            message->product_indices[index] >= MENU_ITEM_COUNT) {
+            return 0;
+        }
+    }
+
+    return 1;
 }
 
 static int parse_cashier_number(
@@ -110,10 +121,14 @@ int cashier_run(
     SharedMemory shared_memory = {
         .segment_id = -1,
         .semaphore_id = -1,
+        .message_queue_id = -1,
         .data = NULL
     };
     RestaurantSharedData snapshot;
     int procedure_result = EXIT_SUCCESS;
+    int processed_orders = 0;
+    int issued_products = 0;
+    int missing_products = 0;
 
     if (cashier_number < FIRST_CASHIER_NUMBER ||
         cashier_number > MAX_CASHIERS) {
@@ -169,57 +184,77 @@ int cashier_run(
         cashier_number
     );
 
-    srand(
-        snapshot.config.random_seed +
-        (unsigned int)cashier_number
-    );
-
     printf(
-        "Kasa %d: rozpoczynam atomowe pobieranie produktów.\n",
+        "Kasa %d: oczekuję na zamówienia z kolejki komunikatów.\n",
         cashier_number
     );
 
-    for (int attempt = 0; attempt < CASHIER_PRODUCT_ATTEMPTS; attempt++) {
-        int product_index = rand() % MENU_ITEM_COUNT;
-        SharedMemoryConsumptionResult consumption_result;
+    for (;;) {
+        RestaurantQueueMessage message;
 
-        consumption_result = shared_memory_take_product(
-            &shared_memory,
-            product_index
-        );
-
-        if (consumption_result == SHARED_MEMORY_CONSUMPTION_ERROR) {
-            procedure_result = EXIT_FAILURE;
-            break;
-        }
-
-        if (consumption_result == SHARED_MEMORY_CONSUMPTION_EMPTY) {
-            printf(
-                "Kasa %d: brak produktu %s w pojemniku P%d.\n",
-                cashier_number,
-                cashier_product_name(product_index),
-                product_index + 1
-            );
-            continue;
-        }
-
-        if (!shared_memory_read_snapshot(
+        if (!shared_memory_receive_message(
                 &shared_memory,
-                &snapshot
+                &message
             )) {
             procedure_result = EXIT_FAILURE;
             break;
         }
 
-        printf(
-            "Kasa %d: wydano %s z pojemnika P%d; stan %d/%d.\n",
-            cashier_number,
-            cashier_product_name(product_index),
-            product_index + 1,
-            snapshot.containers.current_stock[product_index],
-            snapshot.containers.maximum_capacity[product_index]
-        );
+        if (!cashier_message_is_valid(&message)) {
+            fprintf(
+                stderr,
+                "Kasa %d: otrzymano nieprawidłowy komunikat.\n",
+                cashier_number
+            );
+            procedure_result = EXIT_FAILURE;
+            break;
+        }
+
+        if (message.kind == RESTAURANT_MESSAGE_SHUTDOWN) {
+            printf(
+                "Kasa %d: otrzymano polecenie zakończenia pracy.\n",
+                cashier_number
+            );
+            break;
+        }
+
+        processed_orders++;
+
+        for (int index = 0; index < message.item_count; index++) {
+            int product_index = message.product_indices[index];
+            SharedMemoryConsumptionResult consumption_result;
+
+            consumption_result = shared_memory_take_product(
+                &shared_memory,
+                product_index
+            );
+
+            if (consumption_result == SHARED_MEMORY_CONSUMPTION_ERROR) {
+                procedure_result = EXIT_FAILURE;
+                break;
+            }
+
+            if (consumption_result == SHARED_MEMORY_CONSUMPTION_EMPTY) {
+                missing_products++;
+                continue;
+            }
+
+            issued_products++;
+        }
+
+        if (procedure_result != EXIT_SUCCESS) {
+            break;
+        }
     }
+
+    printf(
+        "Kasa %d: podsumowanie — zamówienia=%d, wydane produkty=%d, "
+        "braki produktów=%d.\n",
+        cashier_number,
+        processed_orders,
+        issued_products,
+        missing_products
+    );
 
     if (!error_flush_stream(
             stdout,

@@ -8,6 +8,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const char *client_product_name(
+    int product_index
+)
+{
+    static const char *const product_names[MENU_ITEM_COUNT] = {
+        "D1", "D2", "D3", "D4", "D5", "D6",
+        "N1", "N2", "N3"
+    };
+
+    if (product_index < 0 || product_index >= MENU_ITEM_COUNT) {
+        return "nieznany";
+    }
+
+    return product_names[product_index];
+}
+
 static int parse_client_number(
     const char *text,
     int *client_number
@@ -89,9 +105,16 @@ int client_run(
     SharedMemory shared_memory = {
         .segment_id = -1,
         .semaphore_id = -1,
+        .message_queue_id = -1,
         .data = NULL
     };
     RestaurantSharedData snapshot;
+    RestaurantQueueMessage order = {
+        .message_type = RESTAURANT_QUEUE_MESSAGE_TYPE,
+        .kind = RESTAURANT_MESSAGE_ORDER,
+        .client_number = client_number,
+        .item_count = 0
+    };
     int procedure_result = EXIT_SUCCESS;
     int entered_restaurant = 0;
 
@@ -159,6 +182,43 @@ int client_run(
         client_number,
         snapshot.config.max_customers
     );
+
+    srand(
+        snapshot.config.random_seed +
+        (unsigned int)client_number
+    );
+
+    order.item_count = 1 + rand() % RESTAURANT_QUEUE_ITEM_LIMIT;
+
+    for (int index = 0; index < order.item_count; index++) {
+        order.product_indices[index] = rand() % MENU_ITEM_COUNT;
+    }
+
+    if (!shared_memory_send_message(&shared_memory, &order)) {
+        fprintf(
+            stderr,
+            "Klient %d: nie udało się wysłać zamówienia do kolejki.\n",
+            client_number
+        );
+        procedure_result = EXIT_FAILURE;
+    } else {
+        printf(
+            "Klient %d: wysłał zamówienie do kolejki (%d pozycji): ",
+            client_number,
+            order.item_count
+        );
+
+        for (int index = 0; index < order.item_count; index++) {
+            printf(
+                "%s%s",
+                client_product_name(order.product_indices[index]),
+                index + 1 == order.item_count ? "" : ", "
+            );
+        }
+
+        printf(".\n");
+    }
+
     printf(
         "Klient %d: wykonuję początkową procedurę klienta.\n",
         client_number

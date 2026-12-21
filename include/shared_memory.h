@@ -6,9 +6,15 @@
 enum {
     SHARED_MEMORY_PROJECT_ID = 'R',
     SHARED_MEMORY_SEMAPHORE_PROJECT_ID = 'S',
+    SHARED_MEMORY_MESSAGE_QUEUE_PROJECT_ID = 'Q',
     SHARED_MEMORY_SEMAPHORE_COUNT = 2,
     SHARED_MEMORY_MUTEX_INDEX = 0,
     SHARED_MEMORY_CAPACITY_INDEX = 1
+};
+
+enum {
+    RESTAURANT_QUEUE_MESSAGE_TYPE = 1,
+    RESTAURANT_QUEUE_ITEM_LIMIT = 3
 };
 
 typedef enum {
@@ -43,6 +49,7 @@ typedef struct {
 typedef struct {
     int segment_id;
     int semaphore_id;
+    int message_queue_id;
     RestaurantSharedData *data;
 } SharedMemory;
 
@@ -57,6 +64,19 @@ typedef enum {
     SHARED_MEMORY_CONSUMPTION_EMPTY = 0,
     SHARED_MEMORY_CONSUMPTION_TAKEN = 1
 } SharedMemoryConsumptionResult;
+
+typedef enum {
+    RESTAURANT_MESSAGE_ORDER = 1,
+    RESTAURANT_MESSAGE_SHUTDOWN = 2
+} RestaurantMessageKind;
+
+typedef struct {
+    long message_type;
+    RestaurantMessageKind kind;
+    int client_number;
+    int item_count;
+    int product_indices[RESTAURANT_QUEUE_ITEM_LIMIT];
+} RestaurantQueueMessage;
 
 int shared_memory_create(
     const char *key_path,
@@ -88,6 +108,16 @@ SharedMemoryProductionResult shared_memory_produce_product(
 SharedMemoryConsumptionResult shared_memory_take_product(
     SharedMemory *memory,
     int product_index
+);
+
+int shared_memory_send_message(
+    SharedMemory *memory,
+    const RestaurantQueueMessage *message
+);
+
+int shared_memory_receive_message(
+    SharedMemory *memory,
+    RestaurantQueueMessage *message
 );
 
 int shared_memory_enter_restaurant(

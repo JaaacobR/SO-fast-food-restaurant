@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <sys/ipc.h>
+#include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
 
@@ -50,7 +51,8 @@ static int shared_memory_validate(
 )
 {
     if (memory == NULL || memory->segment_id < 0 ||
-        memory->semaphore_id < 0 || memory->data == NULL) {
+        memory->semaphore_id < 0 || memory->message_queue_id < 0 ||
+        memory->data == NULL) {
         fprintf(
             stderr,
             "Błąd pamięci współdzielonej: nieprawidłowy uchwyt IPC.\n"
@@ -132,8 +134,10 @@ int shared_memory_create(
 {
     key_t shared_memory_key;
     key_t semaphore_key;
+    key_t message_queue_key;
     int segment_id;
     int semaphore_id;
+    int message_queue_id;
     int index;
     void *attached_address;
     union shared_memory_semun semaphore_argument;
@@ -157,6 +161,7 @@ int shared_memory_create(
 
     memory->segment_id = -1;
     memory->semaphore_id = -1;
+    memory->message_queue_id = -1;
     memory->data = NULL;
 
     if (!shared_memory_get_key(
@@ -168,6 +173,11 @@ int shared_memory_create(
             key_path,
             SHARED_MEMORY_SEMAPHORE_PROJECT_ID,
             &semaphore_key
+        ) ||
+        !shared_memory_get_key(
+            key_path,
+            SHARED_MEMORY_MESSAGE_QUEUE_PROJECT_ID,
+            &message_queue_key
         )) {
         return 0;
     }
@@ -325,6 +335,40 @@ int shared_memory_create(
         return 0;
     }
 
+    errno = 0;
+    message_queue_id = msgget(
+        message_queue_key,
+        IPC_CREAT | IPC_EXCL | 0600
+    );
+
+    if (message_queue_id == -1) {
+        error_report_system(
+            "Błąd systemowy msgget",
+            "Pamięć współdzielona: nie udało się utworzyć kolejki "
+            "komunikatów."
+        );
+
+        if (!shared_memory_detach(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się odłączyć segmentu "
+                "po błędzie msgget().\n"
+            );
+        }
+
+        if (!shared_memory_remove(memory)) {
+            fprintf(
+                stderr,
+                "Pamięć współdzielona: nie udało się usunąć IPC "
+                "po błędzie msgget().\n"
+            );
+        }
+
+        return 0;
+    }
+
+    memory->message_queue_id = message_queue_id;
+
     return 1;
 }
 
@@ -335,8 +379,10 @@ int shared_memory_attach(
 {
     key_t shared_memory_key;
     key_t semaphore_key;
+    key_t message_queue_key;
     int segment_id;
     int semaphore_id;
+    int message_queue_id;
     void *attached_address;
 
     if (memory == NULL) {
@@ -349,6 +395,7 @@ int shared_memory_attach(
 
     memory->segment_id = -1;
     memory->semaphore_id = -1;
+    memory->message_queue_id = -1;
     memory->data = NULL;
 
     if (!shared_memory_get_key(
@@ -360,6 +407,11 @@ int shared_memory_attach(
             key_path,
             SHARED_MEMORY_SEMAPHORE_PROJECT_ID,
             &semaphore_key
+        ) ||
+        !shared_memory_get_key(
+            key_path,
+            SHARED_MEMORY_MESSAGE_QUEUE_PROJECT_ID,
+            &message_queue_key
         )) {
         return 0;
     }
@@ -395,6 +447,21 @@ int shared_memory_attach(
     }
 
     errno = 0;
+    message_queue_id = msgget(
+        message_queue_key,
+        0600
+    );
+
+    if (message_queue_id == -1) {
+        error_report_system(
+            "Błąd systemowy msgget",
+            "Pamięć współdzielona: nie udało się znaleźć kolejki "
+            "komunikatów."
+        );
+        return 0;
+    }
+
+    errno = 0;
     attached_address = shmat(
         segment_id,
         NULL,
@@ -411,6 +478,7 @@ int shared_memory_attach(
 
     memory->segment_id = segment_id;
     memory->semaphore_id = semaphore_id;
+    memory->message_queue_id = message_queue_id;
     memory->data = attached_address;
 
     return 1;
@@ -569,6 +637,131 @@ SharedMemoryConsumptionResult shared_memory_take_product(
     return consumption_result;
 }
 
+int shared_memory_send_message(
+    SharedMemory *memory,
+    const RestaurantQueueMessage *message
+)
+{
+    size_t message_size;
+
+    if (!shared_memory_validate(memory) || message == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowe dane wysyłania.\n"
+        );
+        return 0;
+    }
+
+    if (message->message_type != RESTAURANT_QUEUE_MESSAGE_TYPE ||
+        (message->kind != RESTAURANT_MESSAGE_ORDER &&
+         message->kind != RESTAURANT_MESSAGE_SHUTDOWN)) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowy typ komunikatu.\n"
+        );
+        return 0;
+    }
+
+    if (message->kind == RESTAURANT_MESSAGE_ORDER &&
+        (message->client_number < 1 ||
+         message->item_count < 1 ||
+         message->item_count > RESTAURANT_QUEUE_ITEM_LIMIT)) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowe zamówienie.\n"
+        );
+        return 0;
+    }
+
+    if (message->kind == RESTAURANT_MESSAGE_ORDER) {
+        for (int index = 0; index < message->item_count; index++) {
+            if (message->product_indices[index] < 0 ||
+                message->product_indices[index] >= MENU_ITEM_COUNT) {
+                fprintf(
+                    stderr,
+                    "Błąd kolejki komunikatów: nieprawidłowy produkt "
+                    "w zamówieniu.\n"
+                );
+                return 0;
+            }
+        }
+    }
+
+    message_size = sizeof(RestaurantQueueMessage) - sizeof(long);
+
+    for (;;) {
+        errno = 0;
+
+        if (msgsnd(
+                memory->message_queue_id,
+                message,
+                message_size,
+                0
+            ) == 0) {
+            return 1;
+        }
+
+        if (errno != EINTR) {
+            error_report_system(
+                "Błąd systemowy msgsnd",
+                "Kolejka komunikatów: nie udało się wysłać komunikatu."
+            );
+            return 0;
+        }
+    }
+}
+
+int shared_memory_receive_message(
+    SharedMemory *memory,
+    RestaurantQueueMessage *message
+)
+{
+    size_t message_size;
+    ssize_t received_size;
+
+    if (!shared_memory_validate(memory) || message == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowe dane odbioru.\n"
+        );
+        return 0;
+    }
+
+    message_size = sizeof(RestaurantQueueMessage) - sizeof(long);
+
+    for (;;) {
+        errno = 0;
+        received_size = msgrcv(
+            memory->message_queue_id,
+            message,
+            message_size,
+            0,
+            0
+        );
+
+        if (received_size >= 0) {
+            if (message->message_type != RESTAURANT_QUEUE_MESSAGE_TYPE) {
+                fprintf(
+                    stderr,
+                    "Błąd kolejki komunikatów: otrzymano nieznany typ "
+                    "komunikatu.\n"
+                );
+                return 0;
+            }
+
+            return 1;
+        }
+
+        if (errno != EINTR) {
+            error_report_system(
+                "Błąd systemowy msgrcv",
+                "Kolejka komunikatów: nie udało się odebrać komunikatu."
+            );
+            return 0;
+        }
+    }
+}
+
 int shared_memory_enter_restaurant(
     SharedMemory *memory
 )
@@ -679,6 +872,25 @@ int shared_memory_remove(
             removal_result = 0;
         } else {
             memory->segment_id = -1;
+        }
+    }
+
+    if (memory->message_queue_id >= 0) {
+        removed_resource = 1;
+        errno = 0;
+
+        if (msgctl(
+                memory->message_queue_id,
+                IPC_RMID,
+                NULL
+            ) == -1) {
+            error_report_system(
+                "Błąd systemowy msgctl",
+                "Kolejka komunikatów: nie udało się usunąć kolejki."
+            );
+            removal_result = 0;
+        } else {
+            memory->message_queue_id = -1;
         }
     }
 

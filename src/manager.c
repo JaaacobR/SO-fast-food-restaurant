@@ -690,6 +690,7 @@ int manager_run(
     SharedMemory shared_memory = {
         .segment_id = -1,
         .semaphore_id = -1,
+        .message_queue_id = -1,
         .data = NULL
     };
 
@@ -977,49 +978,13 @@ int manager_run(
         }
 
         printf(
-            "Kierownik: oczekuję na zakończenie procesów kasowych.\n"
+            "Kierownik: kasy pozostają aktywne i oczekują na zamówienia.\n"
         );
 
         if (!error_flush_stream(
                 stdout,
                 "Kierownik: nie udało się opróżnić bufora wyjścia."
-            )) {
-            simulation_result = EXIT_FAILURE;
-        }
-
-        for (index = 0; index < cashier_count; index++) {
-            if (!manager_wait_for_process(
-                    cashier_pids[index],
-                    "kasa",
-                    index + FIRST_CASHIER_NUMBER
-                )) {
-                simulation_result = EXIT_FAILURE;
-            }
-
-            if (!manager_collect_role_output(
-                    cashier_read_fds[index],
-                    "kasy",
-                    index + FIRST_CASHIER_NUMBER,
-                    logger_write_fd
-                )) {
-                simulation_result = EXIT_FAILURE;
-            }
-
-            status.active_cashiers--;
-
-            if (!manager_report_state(
-                    &status,
-                    config,
-                    &shared_memory
-                )) {
-                simulation_result = EXIT_FAILURE;
-            }
-        }
-
-        if (!manager_log_event(
-                logger_write_fd,
-                "Kierownik: zakończono procedury kasowe."
-            )) {
+        )) {
             simulation_result = EXIT_FAILURE;
         }
     }
@@ -1135,6 +1100,62 @@ int manager_run(
             )) {
             simulation_result = EXIT_FAILURE;
         }
+    }
+
+    printf(
+        "Kierownik: wysyłam kasom polecenie zakończenia pracy.\n"
+    );
+
+    for (index = 0; index < cashier_count; index++) {
+        RestaurantQueueMessage shutdown_message = {
+            .message_type = RESTAURANT_QUEUE_MESSAGE_TYPE,
+            .kind = RESTAURANT_MESSAGE_SHUTDOWN,
+            .client_number = 0,
+            .item_count = 0
+        };
+
+        if (!shared_memory_send_message(
+                &shared_memory,
+                &shutdown_message
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+    }
+
+    for (index = 0; index < cashier_count; index++) {
+        if (!manager_wait_for_process(
+                cashier_pids[index],
+                "kasa",
+                index + FIRST_CASHIER_NUMBER
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        if (!manager_collect_role_output(
+                cashier_read_fds[index],
+                "kasy",
+                index + FIRST_CASHIER_NUMBER,
+                logger_write_fd
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        status.active_cashiers--;
+
+        if (!manager_report_state(
+                &status,
+                config,
+                &shared_memory
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+    }
+
+    if (!manager_log_event(
+            logger_write_fd,
+            "Kierownik: zakończono procedury kasowe."
+        )) {
+        simulation_result = EXIT_FAILURE;
     }
 
     printf(
