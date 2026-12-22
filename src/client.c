@@ -172,6 +172,8 @@ int client_run(
     int procedure_result = EXIT_SUCCESS;
     int entered_restaurant = 0;
     int change_count = 0;
+    int cashier_number = 0;
+    int queue_length = 0;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
@@ -238,153 +240,198 @@ int client_run(
         snapshot.config.max_customers
     );
 
-    srand(
-        snapshot.config.random_seed +
-        (unsigned int)client_number
-    );
-
-    order.item_count = 1 + rand() % RESTAURANT_QUEUE_ITEM_LIMIT;
-
-    for (int index = 0; index < order.item_count; index++) {
-        order.product_indices[index] = rand() % MENU_ITEM_COUNT;
-    }
-
-    if (!shared_memory_send_message(&shared_memory, &order)) {
+    if (!shared_memory_reserve_shortest_cashier(
+            &shared_memory,
+            &cashier_number,
+            &queue_length
+        )) {
         fprintf(
             stderr,
-            "Klient %d: nie udało się wysłać zamówienia do kolejki.\n",
+            "Klient %d: nie udało się wybrać najkrótszej kolejki kasowej.\n",
             client_number
         );
         procedure_result = EXIT_FAILURE;
     } else {
+        order.message_type = shared_memory_cashier_order_type(
+            cashier_number
+        );
+        order.cashier_number = cashier_number;
+
         printf(
-            "Klient %d: wysłał zamówienie do kolejki (%d pozycji): ",
+            "Klient %d: wybrał kasę %d; długość kolejki po dołączeniu: %d.\n",
             client_number,
-            order.item_count
+            cashier_number,
+            queue_length
         );
 
+        srand(
+            snapshot.config.random_seed +
+            (unsigned int)client_number
+        );
+
+        order.item_count = 1 + rand() % RESTAURANT_QUEUE_ITEM_LIMIT;
+
         for (int index = 0; index < order.item_count; index++) {
-            printf(
-                "%s%s",
-                client_product_name(order.product_indices[index]),
-                index + 1 == order.item_count ? "" : ", "
-            );
+            order.product_indices[index] = rand() % MENU_ITEM_COUNT;
         }
 
-        printf(".\n");
+        if (!shared_memory_send_message(&shared_memory, &order)) {
+            fprintf(
+                stderr,
+                "Klient %d: nie udało się wysłać zamówienia do wybranej "
+                "kasy.\n",
+                client_number
+            );
 
-        for (;;) {
-            if (!shared_memory_receive_message(
+            if (!shared_memory_release_cashier_queue(
                     &shared_memory,
-                    &payment,
-                    shared_memory_client_response_type(client_number)
+                    cashier_number
                 )) {
-                fprintf(
-                    stderr,
-                    "Klient %d: nie udało się odebrać komunikatu od kasy.\n",
-                    client_number
-                );
                 procedure_result = EXIT_FAILURE;
-                break;
             }
 
-            if (payment.kind == RESTAURANT_MESSAGE_PAYMENT) {
-                if (!client_payment_is_valid(
+            procedure_result = EXIT_FAILURE;
+        } else {
+            printf(
+                "Klient %d: wysłał zamówienie do kasy %d (%d pozycji): ",
+                client_number,
+                cashier_number,
+                order.item_count
+            );
+
+            for (int index = 0; index < order.item_count; index++) {
+                printf(
+                    "%s%s",
+                    client_product_name(order.product_indices[index]),
+                    index + 1 == order.item_count ? "" : ", "
+                );
+            }
+
+            printf(".\n");
+
+            for (;;) {
+                if (!shared_memory_receive_message(
+                        &shared_memory,
+                        &payment,
+                        shared_memory_client_response_type(client_number)
+                    )) {
+                    fprintf(
+                        stderr,
+                        "Klient %d: nie udało się odebrać komunikatu od "
+                        "kasy.\n",
+                        client_number
+                    );
+                    procedure_result = EXIT_FAILURE;
+                    break;
+                }
+
+                if (payment.kind == RESTAURANT_MESSAGE_PAYMENT) {
+                    if (!client_payment_is_valid(
+                            &payment,
+                            client_number,
+                            order.item_count
+                        )) {
+                        fprintf(
+                            stderr,
+                            "Klient %d: otrzymał nieprawidłowe "
+                            "rozliczenie.\n",
+                            client_number
+                        );
+                        procedure_result = EXIT_FAILURE;
+                    } else if (payment.payment_accepted) {
+                        printf(
+                            "Klient %d: kasa %d naliczyła %d.%02d zł; "
+                            "płatność została zaakceptowana.\n",
+                            client_number,
+                            payment.cashier_number,
+                            payment.total_price_cents / 100,
+                            payment.total_price_cents % 100
+                        );
+                    } else {
+                        printf(
+                            "Klient %d: zrezygnował z zamówienia; "
+                            "płatność nie została pobrana.\n",
+                            client_number
+                        );
+                    }
+                    break;
+                }
+
+                if (!client_replacement_request_is_valid(
                         &payment,
                         client_number,
                         order.item_count
                     )) {
                     fprintf(
                         stderr,
-                        "Klient %d: otrzymał nieprawidłowe rozliczenie.\n",
+                        "Klient %d: otrzymał nieprawidłową propozycję "
+                        "zamiennika.\n",
                         client_number
                     );
                     procedure_result = EXIT_FAILURE;
-                } else if (payment.payment_accepted) {
-                    printf(
-                        "Klient %d: kasa %d naliczyła %d.%02d zł; "
-                        "płatność została zaakceptowana.\n",
-                        client_number,
-                        payment.cashier_number,
-                        payment.total_price_cents / 100,
-                        payment.total_price_cents % 100
-                    );
-                } else {
-                    printf(
-                        "Klient %d: zrezygnował z zamówienia; "
-                        "płatność nie została pobrana.\n",
-                        client_number
-                    );
-                }
-                break;
-            }
-
-            if (!client_replacement_request_is_valid(
-                    &payment,
-                    client_number,
-                    order.item_count
-                )) {
-                fprintf(
-                    stderr,
-                    "Klient %d: otrzymał nieprawidłową propozycję "
-                    "zamiennika.\n",
-                    client_number
-                );
-                procedure_result = EXIT_FAILURE;
-                break;
-            }
-
-            RestaurantQueueMessage decision = order;
-            int cancel_order = change_count >= RESTAURANT_MAX_ORDER_CHANGES ||
-                rand() % 100 >= 75;
-
-            decision.message_type = shared_memory_cashier_request_type(
-                payment.cashier_number
-            );
-            decision.cashier_number = payment.cashier_number;
-
-            if (cancel_order) {
-                decision.kind = RESTAURANT_MESSAGE_ORDER_CANCEL;
-                printf(
-                    "Klient %d: brak produktu %s; rezygnuje z zamówienia.\n",
-                    client_number,
-                    client_product_name(payment.requested_product_index)
-                );
-            } else {
-                int replacement_product = payment.requested_product_index;
-
-                while (replacement_product ==
-                       payment.requested_product_index) {
-                    replacement_product = rand() % MENU_ITEM_COUNT;
+                    break;
                 }
 
-                order.product_indices[payment.order_position] =
-                    replacement_product;
-                decision = order;
+                RestaurantQueueMessage decision = order;
+                int cancel_order =
+                    change_count >= RESTAURANT_MAX_ORDER_CHANGES ||
+                    rand() % 100 >= 75;
+
                 decision.message_type = shared_memory_cashier_request_type(
                     payment.cashier_number
                 );
-                decision.kind = RESTAURANT_MESSAGE_ORDER_CHANGE;
                 decision.cashier_number = payment.cashier_number;
-                change_count++;
 
-                printf(
-                    "Klient %d: brak produktu %s; wybiera zamiennik %s.\n",
-                    client_number,
-                    client_product_name(payment.requested_product_index),
-                    client_product_name(replacement_product)
-                );
-            }
+                if (cancel_order) {
+                    decision.kind = RESTAURANT_MESSAGE_ORDER_CANCEL;
+                    printf(
+                        "Klient %d: brak produktu %s; rezygnuje z "
+                        "zamówienia.\n",
+                        client_number,
+                        client_product_name(payment.requested_product_index)
+                    );
+                } else {
+                    int replacement_product =
+                        payment.requested_product_index;
 
-            if (!shared_memory_send_message(&shared_memory, &decision)) {
-                fprintf(
-                    stderr,
-                    "Klient %d: nie udało się wysłać decyzji dotyczącej "
-                    "zamiennika.\n",
-                    client_number
-                );
-                procedure_result = EXIT_FAILURE;
-                break;
+                    while (replacement_product ==
+                           payment.requested_product_index) {
+                        replacement_product = rand() % MENU_ITEM_COUNT;
+                    }
+
+                    order.product_indices[payment.order_position] =
+                        replacement_product;
+                    decision = order;
+                    decision.message_type =
+                        shared_memory_cashier_request_type(
+                            payment.cashier_number
+                        );
+                    decision.kind = RESTAURANT_MESSAGE_ORDER_CHANGE;
+                    decision.cashier_number = payment.cashier_number;
+                    change_count++;
+
+                    printf(
+                        "Klient %d: brak produktu %s; wybiera zamiennik "
+                        "%s.\n",
+                        client_number,
+                        client_product_name(payment.requested_product_index),
+                        client_product_name(replacement_product)
+                    );
+                }
+
+                if (!shared_memory_send_message(
+                        &shared_memory,
+                        &decision
+                    )) {
+                    fprintf(
+                        stderr,
+                        "Klient %d: nie udało się wysłać decyzji "
+                        "dotyczącej zamiennika.\n",
+                        client_number
+                    );
+                    procedure_result = EXIT_FAILURE;
+                    break;
+                }
             }
         }
     }

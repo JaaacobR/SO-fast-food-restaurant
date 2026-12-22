@@ -16,8 +16,10 @@ enum {
     RESTAURANT_QUEUE_MESSAGE_TYPE = 1,
     RESTAURANT_QUEUE_RESPONSE_TYPE_BASE = 1000,
     RESTAURANT_QUEUE_CASHIER_TYPE_BASE = 2000,
+    RESTAURANT_QUEUE_ORDER_TYPE_BASE = 3000,
     RESTAURANT_QUEUE_ITEM_LIMIT = 3,
-    RESTAURANT_MAX_ORDER_CHANGES = 3
+    RESTAURANT_MAX_ORDER_CHANGES = 3,
+    RESTAURANT_CASHIER_LIMIT = 4
 };
 
 typedef enum {
@@ -32,6 +34,7 @@ typedef struct {
     int customers_inside;
     int completed_clients;
     int active_cashiers;
+    int cashier_queue_lengths[RESTAURANT_CASHIER_LIMIT];
     int active_cook;
     int active_logger;
     int manager_active;
@@ -130,6 +133,19 @@ int shared_memory_send_message(
 long shared_memory_client_response_type(int client_number);
 
 long shared_memory_cashier_request_type(int cashier_number);
+
+long shared_memory_cashier_order_type(int cashier_number);
+
+int shared_memory_reserve_shortest_cashier(
+    SharedMemory *memory,
+    int *cashier_number,
+    int *queue_length
+);
+
+int shared_memory_release_cashier_queue(
+    SharedMemory *memory,
+    int cashier_number
+);
 
 int shared_memory_receive_message(
     SharedMemory *memory,

@@ -10,7 +10,8 @@
 #include <string.h>
 
 static int cashier_message_is_valid(
-    const RestaurantQueueMessage *message
+    const RestaurantQueueMessage *message,
+    int cashier_number
 )
 {
     int index;
@@ -20,11 +21,14 @@ static int cashier_message_is_valid(
     }
 
     if (message->kind == RESTAURANT_MESSAGE_SHUTDOWN) {
-        return message->item_count == 0;
+        return message->client_number == 0 &&
+            message->item_count == 0 &&
+            message->cashier_number == cashier_number;
     }
 
     if (message->kind != RESTAURANT_MESSAGE_ORDER ||
         message->client_number < 1 ||
+        message->cashier_number != cashier_number ||
         message->item_count < 1 ||
         message->item_count > RESTAURANT_QUEUE_ITEM_LIMIT) {
         return 0;
@@ -225,13 +229,13 @@ int cashier_run(
         if (!shared_memory_receive_message(
                 &shared_memory,
                 &message,
-                RESTAURANT_QUEUE_MESSAGE_TYPE
+                shared_memory_cashier_order_type(cashier_number)
             )) {
             procedure_result = EXIT_FAILURE;
             break;
         }
 
-        if (!cashier_message_is_valid(&message)) {
+        if (!cashier_message_is_valid(&message, cashier_number)) {
             fprintf(
                 stderr,
                 "Kasa %d: otrzymano nieprawidłowy komunikat.\n",
@@ -354,6 +358,16 @@ int cashier_run(
 
         if (!shared_memory_send_message(&shared_memory, &payment)) {
             procedure_result = EXIT_FAILURE;
+        }
+
+        if (!shared_memory_release_cashier_queue(
+                &shared_memory,
+                cashier_number
+            )) {
+            procedure_result = EXIT_FAILURE;
+        }
+
+        if (procedure_result != EXIT_SUCCESS) {
             break;
         }
 

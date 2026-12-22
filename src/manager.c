@@ -98,6 +98,17 @@ static int manager_report_state(
         status->active_logger
     );
 
+    printf("  Długości kolejek kasowych: ");
+
+    for (index = 0; index < MAX_CASHIERS; index++) {
+        printf(
+            "kasa %d=%d%s",
+            index + FIRST_CASHIER_NUMBER,
+            snapshot.status.cashier_queue_lengths[index],
+            index + 1 == MAX_CASHIERS ? ".\n" : ", "
+        );
+    }
+
     printf("  Stan pojemników:\n");
 
     for (index = 0; index < MENU_ITEM_COUNT; index++) {
@@ -1108,10 +1119,13 @@ int manager_run(
 
     for (index = 0; index < cashier_count; index++) {
         RestaurantQueueMessage shutdown_message = {
-            .message_type = RESTAURANT_QUEUE_MESSAGE_TYPE,
+            .message_type = shared_memory_cashier_order_type(
+                index + FIRST_CASHIER_NUMBER
+            ),
             .kind = RESTAURANT_MESSAGE_SHUTDOWN,
             .client_number = 0,
-            .item_count = 0
+            .item_count = 0,
+            .cashier_number = index + FIRST_CASHIER_NUMBER
         };
 
         if (!shared_memory_send_message(
