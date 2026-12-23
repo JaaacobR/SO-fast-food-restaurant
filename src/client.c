@@ -174,6 +174,7 @@ int client_run(
     int change_count = 0;
     int cashier_number = 0;
     int queue_length = 0;
+    int opened_cashier_number = 0;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
@@ -243,7 +244,8 @@ int client_run(
     if (!shared_memory_reserve_shortest_cashier(
             &shared_memory,
             &cashier_number,
-            &queue_length
+            &queue_length,
+            &opened_cashier_number
         )) {
         fprintf(
             stderr,
@@ -252,6 +254,39 @@ int client_run(
         );
         procedure_result = EXIT_FAILURE;
     } else {
+        if (opened_cashier_number > 0) {
+            RestaurantQueueMessage open_message = {
+                .message_type = shared_memory_cashier_order_type(
+                    opened_cashier_number
+                ),
+                .kind = RESTAURANT_MESSAGE_CASHIER_OPEN,
+                .client_number = 0,
+                .item_count = 0,
+                .cashier_number = opened_cashier_number
+            };
+
+            printf(
+                "Klient %d: kolejka przekroczyła 7 osób; otwieram "
+                "automatycznie kasę %d.\n",
+                client_number,
+                opened_cashier_number
+            );
+
+            if (!shared_memory_send_message(
+                    &shared_memory,
+                    &open_message
+                )) {
+                fprintf(
+                    stderr,
+                    "Klient %d: nie udało się przekazać polecenia "
+                    "otwarcia kasy %d.\n",
+                    client_number,
+                    opened_cashier_number
+                );
+                procedure_result = EXIT_FAILURE;
+            }
+        }
+
         order.message_type = shared_memory_cashier_order_type(
             cashier_number
         );
@@ -275,7 +310,8 @@ int client_run(
             order.product_indices[index] = rand() % MENU_ITEM_COUNT;
         }
 
-        if (!shared_memory_send_message(&shared_memory, &order)) {
+        if (procedure_result != EXIT_SUCCESS ||
+            !shared_memory_send_message(&shared_memory, &order)) {
             fprintf(
                 stderr,
                 "Klient %d: nie udało się wysłać zamówienia do wybranej "

@@ -19,7 +19,8 @@ enum {
     RESTAURANT_QUEUE_ORDER_TYPE_BASE = 3000,
     RESTAURANT_QUEUE_ITEM_LIMIT = 3,
     RESTAURANT_MAX_ORDER_CHANGES = 3,
-    RESTAURANT_CASHIER_LIMIT = 4
+    RESTAURANT_CASHIER_LIMIT = 4,
+    RESTAURANT_MIN_CASHIERS = 2
 };
 
 typedef enum {
@@ -29,12 +30,19 @@ typedef enum {
     RESTAURANT_STATE_CLOSED
 } RestaurantLifecycleState;
 
+typedef enum {
+    RESTAURANT_CASHIER_CLOSED = 0,
+    RESTAURANT_CASHIER_OPEN,
+    RESTAURANT_CASHIER_CLOSING
+} RestaurantCashierState;
+
 typedef struct {
     RestaurantLifecycleState lifecycle;
     int customers_inside;
     int completed_clients;
     int active_cashiers;
     int cashier_queue_lengths[RESTAURANT_CASHIER_LIMIT];
+    RestaurantCashierState cashier_states[RESTAURANT_CASHIER_LIMIT];
     int active_cook;
     int active_logger;
     int manager_active;
@@ -77,7 +85,8 @@ typedef enum {
     RESTAURANT_MESSAGE_PAYMENT = 3,
     RESTAURANT_MESSAGE_REPLACEMENT_REQUEST = 4,
     RESTAURANT_MESSAGE_ORDER_CHANGE = 5,
-    RESTAURANT_MESSAGE_ORDER_CANCEL = 6
+    RESTAURANT_MESSAGE_ORDER_CANCEL = 6,
+    RESTAURANT_MESSAGE_CASHIER_OPEN = 7
 } RestaurantMessageKind;
 
 typedef struct {
@@ -139,12 +148,22 @@ long shared_memory_cashier_order_type(int cashier_number);
 int shared_memory_reserve_shortest_cashier(
     SharedMemory *memory,
     int *cashier_number,
-    int *queue_length
+    int *queue_length,
+    int *opened_cashier_number
 );
 
 int shared_memory_release_cashier_queue(
     SharedMemory *memory,
     int cashier_number
+);
+
+int shared_memory_open_cashier(
+    SharedMemory *memory,
+    int cashier_number
+);
+
+int shared_memory_close_all_cashiers(
+    SharedMemory *memory
 );
 
 int shared_memory_receive_message(

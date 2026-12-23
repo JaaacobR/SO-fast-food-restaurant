@@ -35,6 +35,24 @@ static const char *lifecycle_state_name(
     return "nieznany";
 }
 
+static const char *cashier_state_name(
+    RestaurantCashierState state
+)
+{
+    switch (state) {
+        case RESTAURANT_CASHIER_CLOSED:
+            return "zamknięta";
+
+        case RESTAURANT_CASHIER_OPEN:
+            return "otwarta";
+
+        case RESTAURANT_CASHIER_CLOSING:
+            return "zamykanie";
+    }
+
+    return "nieznany";
+}
+
 static const char *container_product_name(
     int container_index
 )
@@ -53,13 +71,25 @@ static const char *container_product_name(
 }
 
 static int manager_report_state(
-    const RestaurantStatus *status,
+    RestaurantStatus *status,
     const RestaurantConfig *config,
     SharedMemory *memory
 )
 {
     RestaurantSharedData snapshot;
     int index;
+
+    if (!shared_memory_read_snapshot(memory, &snapshot)) {
+        return 0;
+    }
+
+    status->active_cashiers = snapshot.status.active_cashiers;
+
+    for (index = 0; index < MAX_CASHIERS; index++) {
+        status->cashier_queue_lengths[index] =
+            snapshot.status.cashier_queue_lengths[index];
+        status->cashier_states[index] = snapshot.status.cashier_states[index];
+    }
 
     if (!shared_memory_publish_status(memory, status)) {
         return 0;
@@ -105,6 +135,17 @@ static int manager_report_state(
             "kasa %d=%d%s",
             index + FIRST_CASHIER_NUMBER,
             snapshot.status.cashier_queue_lengths[index],
+            index + 1 == MAX_CASHIERS ? ".\n" : ", "
+        );
+    }
+
+    printf("  Stany stanowisk kasowych: ");
+
+    for (index = 0; index < MAX_CASHIERS; index++) {
+        printf(
+            "kasa %d=%s%s",
+            index + FIRST_CASHIER_NUMBER,
+            cashier_state_name(snapshot.status.cashier_states[index]),
             index + 1 == MAX_CASHIERS ? ".\n" : ", "
         );
     }
@@ -954,7 +995,6 @@ int manager_run(
 
             cashier_pids[cashier_count] = cashier_pid;
             cashier_count++;
-            status.active_cashiers = cashier_count;
 
             printf(
                 "Kierownik: uruchomiono kasę %d (PID=%ld).\n",
@@ -978,6 +1018,45 @@ int manager_run(
             );
 
             simulation_result = EXIT_FAILURE;
+        }
+
+        for (index = 0; index < cashier_count; index++) {
+            if (!shared_memory_open_cashier(
+                    &shared_memory,
+                    index + FIRST_CASHIER_NUMBER
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
+        }
+
+        for (index = cashier_count; index < MAX_CASHIERS; index++) {
+            cashier_pid = manager_start_cashier(
+                program_path,
+                index + FIRST_CASHIER_NUMBER,
+                &cashier_read_fds[cashier_count]
+            );
+
+            if (cashier_pid == -1) {
+                simulation_result = EXIT_FAILURE;
+                break;
+            }
+
+            cashier_pids[cashier_count] = cashier_pid;
+            cashier_count++;
+
+            printf(
+                "Kierownik: uruchomiono oczekujący proces kasy %d "
+                "(PID=%ld).\n",
+                index + FIRST_CASHIER_NUMBER,
+                (long)cashier_pid
+            );
+
+            if (!manager_log_event(
+                    logger_write_fd,
+                    "Kierownik: uruchomiono oczekujący proces kasy."
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
         }
 
         if (!manager_report_state(
@@ -1154,8 +1233,6 @@ int manager_run(
             simulation_result = EXIT_FAILURE;
         }
 
-        status.active_cashiers--;
-
         if (!manager_report_state(
                 &status,
                 config,
@@ -1163,6 +1240,10 @@ int manager_run(
             )) {
             simulation_result = EXIT_FAILURE;
         }
+    }
+
+    if (!shared_memory_close_all_cashiers(&shared_memory)) {
+        simulation_result = EXIT_FAILURE;
     }
 
     if (!manager_log_event(

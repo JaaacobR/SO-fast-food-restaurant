@@ -20,7 +20,18 @@ static int cashier_message_is_valid(
         return 0;
     }
 
+    if (message->message_type !=
+        shared_memory_cashier_order_type(cashier_number)) {
+        return 0;
+    }
+
     if (message->kind == RESTAURANT_MESSAGE_SHUTDOWN) {
+        return message->client_number == 0 &&
+            message->item_count == 0 &&
+            message->cashier_number == cashier_number;
+    }
+
+    if (message->kind == RESTAURANT_MESSAGE_CASHIER_OPEN) {
         return message->client_number == 0 &&
             message->item_count == 0 &&
             message->cashier_number == cashier_number;
@@ -42,6 +53,56 @@ static int cashier_message_is_valid(
     }
 
     return 1;
+}
+
+static int cashier_wait_for_activation(
+    SharedMemory *memory,
+    int cashier_number
+)
+{
+    RestaurantQueueMessage message;
+
+    for (;;) {
+        if (!shared_memory_receive_message(
+                memory,
+                &message,
+                shared_memory_cashier_order_type(cashier_number)
+            )) {
+            return -1;
+        }
+
+        if (!cashier_message_is_valid(&message, cashier_number)) {
+            fprintf(
+                stderr,
+                "Kasa %d: otrzymano nieprawidłowe polecenie oczekiwania.\n",
+                cashier_number
+            );
+            return -1;
+        }
+
+        if (message.kind == RESTAURANT_MESSAGE_CASHIER_OPEN) {
+            printf(
+                "Kasa %d: stanowisko zostało automatycznie otwarte.\n",
+                cashier_number
+            );
+            return 1;
+        }
+
+        if (message.kind == RESTAURANT_MESSAGE_SHUTDOWN) {
+            printf(
+                "Kasa %d: zakończono oczekiwanie bez otwierania stanowiska.\n",
+                cashier_number
+            );
+            return 0;
+        }
+
+        fprintf(
+            stderr,
+            "Kasa %d: otrzymano zamówienie przed otwarciem stanowiska.\n",
+            cashier_number
+        );
+        return -1;
+    }
 }
 
 static int cashier_order_decision_is_valid(
@@ -163,6 +224,7 @@ int cashier_run(
     int processed_orders = 0;
     int issued_products = 0;
     int missing_products = 0;
+    int activation_result;
 
     if (cashier_number < FIRST_CASHIER_NUMBER ||
         cashier_number > MAX_CASHIERS) {
@@ -213,6 +275,39 @@ int cashier_run(
         "Kasa %d: sprawdzam gotowość do obsługi klientów.\n",
         cashier_number
     );
+
+    if (cashier_number > MIN_CASHIERS) {
+        printf(
+            "Kasa %d: stanowisko oczekuje na automatyczne otwarcie.\n",
+            cashier_number
+        );
+
+        activation_result = cashier_wait_for_activation(
+            &shared_memory,
+            cashier_number
+        );
+
+        if (activation_result < 0) {
+            shared_memory_detach(&shared_memory);
+            return EXIT_FAILURE;
+        }
+
+        if (activation_result == 0) {
+            if (!error_flush_stream(
+                    stdout,
+                    "Kasa: nie udało się przekazać komunikatów."
+                )) {
+                procedure_result = EXIT_FAILURE;
+            }
+
+            if (!shared_memory_detach(&shared_memory)) {
+                procedure_result = EXIT_FAILURE;
+            }
+
+            return procedure_result;
+        }
+    }
+
     printf(
         "Kasa %d: stanowisko jest gotowe do pracy.\n",
         cashier_number
@@ -251,6 +346,14 @@ int cashier_run(
                 cashier_number
             );
             break;
+        }
+
+        if (message.kind == RESTAURANT_MESSAGE_CASHIER_OPEN) {
+            printf(
+                "Kasa %d: potwierdzono otwarcie stanowiska.\n",
+                cashier_number
+            );
+            continue;
         }
 
         processed_orders++;
