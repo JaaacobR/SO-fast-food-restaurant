@@ -20,20 +20,34 @@ static int cashier_message_is_valid(
         return 0;
     }
 
-    if (message->message_type !=
-        shared_memory_cashier_order_type(cashier_number)) {
+    if (message->priority_client != 0 &&
+        message->priority_client != 1) {
+        return 0;
+    }
+
+    if (message->kind == RESTAURANT_MESSAGE_ORDER) {
+        if (message->message_type !=
+            (message->priority_client
+                ? shared_memory_cashier_priority_order_type(cashier_number)
+                : shared_memory_cashier_order_type(cashier_number))) {
+            return 0;
+        }
+    } else if (message->message_type !=
+               shared_memory_cashier_order_type(cashier_number)) {
         return 0;
     }
 
     if (message->kind == RESTAURANT_MESSAGE_SHUTDOWN) {
         return message->client_number == 0 &&
             message->item_count == 0 &&
+            message->priority_client == 0 &&
             message->cashier_number == cashier_number;
     }
 
     if (message->kind == RESTAURANT_MESSAGE_CASHIER_OPEN) {
         return message->client_number == 0 &&
             message->item_count == 0 &&
+            message->priority_client == 0 &&
             message->cashier_number == cashier_number;
     }
 
@@ -109,7 +123,8 @@ static int cashier_order_decision_is_valid(
     const RestaurantQueueMessage *decision,
     int client_number,
     int item_count,
-    int cashier_number
+    int cashier_number,
+    int priority_client
 )
 {
     if (decision == NULL ||
@@ -118,6 +133,7 @@ static int cashier_order_decision_is_valid(
         decision->client_number != client_number ||
         decision->item_count != item_count ||
         decision->cashier_number != cashier_number ||
+        decision->priority_client != priority_client ||
         (decision->kind != RESTAURANT_MESSAGE_ORDER_CHANGE &&
          decision->kind != RESTAURANT_MESSAGE_ORDER_CANCEL)) {
         return 0;
@@ -321,10 +337,10 @@ int cashier_run(
     for (;;) {
         RestaurantQueueMessage message;
 
-        if (!shared_memory_receive_message(
+        if (!shared_memory_receive_cashier_order(
                 &shared_memory,
                 &message,
-                shared_memory_cashier_order_type(cashier_number)
+                cashier_number
             )) {
             procedure_result = EXIT_FAILURE;
             break;
@@ -421,7 +437,8 @@ int cashier_run(
                         &decision,
                         current_order.client_number,
                         current_order.item_count,
-                        cashier_number
+                        cashier_number,
+                        current_order.priority_client
                     )) {
                     fprintf(
                         stderr,
@@ -463,10 +480,11 @@ int cashier_run(
             procedure_result = EXIT_FAILURE;
         }
 
-        if (!shared_memory_release_cashier_queue(
-                &shared_memory,
-                cashier_number
-            )) {
+        if (!current_order.priority_client &&
+            !shared_memory_release_cashier_queue(
+                    &shared_memory,
+                    cashier_number
+                )) {
             procedure_result = EXIT_FAILURE;
         }
 

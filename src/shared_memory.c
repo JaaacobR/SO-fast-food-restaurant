@@ -676,9 +676,18 @@ int shared_memory_send_message(
 
     expected_message_type = RESTAURANT_QUEUE_MESSAGE_TYPE;
 
-    if (message->kind == RESTAURANT_MESSAGE_ORDER ||
-        message->kind == RESTAURANT_MESSAGE_SHUTDOWN ||
-        message->kind == RESTAURANT_MESSAGE_CASHIER_OPEN) {
+    if (message->kind == RESTAURANT_MESSAGE_ORDER) {
+        if (message->priority_client) {
+            expected_message_type = shared_memory_cashier_priority_order_type(
+                message->cashier_number
+            );
+        } else {
+            expected_message_type = shared_memory_cashier_order_type(
+                message->cashier_number
+            );
+        }
+    } else if (message->kind == RESTAURANT_MESSAGE_SHUTDOWN ||
+               message->kind == RESTAURANT_MESSAGE_CASHIER_OPEN) {
         expected_message_type = shared_memory_cashier_order_type(
             message->cashier_number
         );
@@ -706,6 +715,20 @@ int shared_memory_send_message(
         fprintf(
             stderr,
             "Błąd kolejki komunikatów: nieprawidłowy typ komunikatu.\n"
+        );
+        return 0;
+    }
+
+    if ((message->priority_client != 0 &&
+         message->priority_client != 1) ||
+        ((message->kind != RESTAURANT_MESSAGE_ORDER &&
+          message->kind != RESTAURANT_MESSAGE_ORDER_CHANGE &&
+          message->kind != RESTAURANT_MESSAGE_ORDER_CANCEL) &&
+         message->priority_client != 0)) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowy status "
+            "priorytetu klienta.\n"
         );
         return 0;
     }
@@ -866,8 +889,19 @@ long shared_memory_cashier_order_type(int cashier_number)
     return RESTAURANT_QUEUE_ORDER_TYPE_BASE + cashier_number;
 }
 
+long shared_memory_cashier_priority_order_type(int cashier_number)
+{
+    if (cashier_number < 1 ||
+        cashier_number > RESTAURANT_CASHIER_LIMIT) {
+        return -1;
+    }
+
+    return RESTAURANT_QUEUE_PRIORITY_ORDER_TYPE_BASE + cashier_number;
+}
+
 int shared_memory_reserve_shortest_cashier(
     SharedMemory *memory,
+    int priority_client,
     int *cashier_number,
     int *queue_length,
     int *opened_cashier_number
@@ -878,11 +912,12 @@ int shared_memory_reserve_shortest_cashier(
     int index;
     int operation_result = 1;
 
-    if (cashier_number == NULL || queue_length == NULL ||
+    if ((priority_client != 0 && priority_client != 1) ||
+        cashier_number == NULL || queue_length == NULL ||
         opened_cashier_number == NULL) {
         fprintf(
             stderr,
-            "Błąd kolejki kas: brak miejsca na wybrany numer kasy.\n"
+            "Błąd kolejki kas: nieprawidłowe dane rezerwacji stanowiska.\n"
         );
         return 0;
     }
@@ -924,13 +959,15 @@ int shared_memory_reserve_shortest_cashier(
         return 0;
     }
 
-    memory->data->status.cashier_queue_lengths[shortest_index]++;
-    memory->data->update_number++;
+    if (!priority_client) {
+        memory->data->status.cashier_queue_lengths[shortest_index]++;
+        memory->data->update_number++;
+    }
     *cashier_number = shortest_index + 1;
     *queue_length =
         memory->data->status.cashier_queue_lengths[shortest_index];
 
-    if (*queue_length > 7 &&
+    if (!priority_client && *queue_length > 7 &&
         memory->data->status.active_cashiers < RESTAURANT_CASHIER_LIMIT) {
         for (index = 0; index < RESTAURANT_CASHIER_LIMIT; index++) {
             if (memory->data->status.cashier_states[index] ==
@@ -1158,6 +1195,76 @@ int shared_memory_receive_message(
             return 0;
         }
     }
+}
+
+int shared_memory_receive_cashier_order(
+    SharedMemory *memory,
+    RestaurantQueueMessage *message,
+    int cashier_number
+)
+{
+    size_t message_size;
+    ssize_t received_size;
+    long priority_message_type;
+
+    if (!shared_memory_validate(memory) || message == NULL ||
+        cashier_number < 1 || cashier_number > RESTAURANT_CASHIER_LIMIT) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowe dane odbioru "
+            "zamówienia kasowego.\n"
+        );
+        return 0;
+    }
+
+    priority_message_type =
+        shared_memory_cashier_priority_order_type(cashier_number);
+    message_size = sizeof(RestaurantQueueMessage) - sizeof(long);
+
+    for (;;) {
+        errno = 0;
+        received_size = msgrcv(
+            memory->message_queue_id,
+            message,
+            message_size,
+            priority_message_type,
+            IPC_NOWAIT
+        );
+
+        if (received_size >= 0) {
+            if (message->message_type != priority_message_type) {
+                fprintf(
+                    stderr,
+                    "Błąd kolejki komunikatów: otrzymano nieznany "
+                    "typ zamówienia priorytetowego.\n"
+                );
+                return 0;
+            }
+
+            return 1;
+        }
+
+        if (errno == EINTR) {
+            continue;
+        }
+
+        if (errno != ENOMSG) {
+            error_report_system(
+                "Błąd systemowy msgrcv",
+                "Kolejka komunikatów: nie udało się sprawdzić "
+                "zamówienia priorytetowego."
+            );
+            return 0;
+        }
+
+        break;
+    }
+
+    return shared_memory_receive_message(
+        memory,
+        message,
+        shared_memory_cashier_order_type(cashier_number)
+    );
 }
 
 int shared_memory_enter_restaurant(

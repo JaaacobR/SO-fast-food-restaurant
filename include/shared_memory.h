@@ -17,10 +17,12 @@ enum {
     RESTAURANT_QUEUE_RESPONSE_TYPE_BASE = 1000,
     RESTAURANT_QUEUE_CASHIER_TYPE_BASE = 2000,
     RESTAURANT_QUEUE_ORDER_TYPE_BASE = 3000,
+    RESTAURANT_QUEUE_PRIORITY_ORDER_TYPE_BASE = 4000,
     RESTAURANT_QUEUE_ITEM_LIMIT = 3,
     RESTAURANT_MAX_ORDER_CHANGES = 3,
     RESTAURANT_CASHIER_LIMIT = 4,
-    RESTAURANT_MIN_CASHIERS = 2
+    RESTAURANT_MIN_CASHIERS = 2,
+    RESTAURANT_PRIORITY_CLIENT_PERCENT = 1
 };
 
 typedef enum {
@@ -98,6 +100,7 @@ typedef struct {
     int total_price_cents;
     int payment_accepted;
     int cashier_number;
+    int priority_client;
     int requested_product_index;
     int order_position;
 } RestaurantQueueMessage;
@@ -145,8 +148,11 @@ long shared_memory_cashier_request_type(int cashier_number);
 
 long shared_memory_cashier_order_type(int cashier_number);
 
+long shared_memory_cashier_priority_order_type(int cashier_number);
+
 int shared_memory_reserve_shortest_cashier(
     SharedMemory *memory,
+    int priority_client,
     int *cashier_number,
     int *queue_length,
     int *opened_cashier_number
@@ -170,6 +176,12 @@ int shared_memory_receive_message(
     SharedMemory *memory,
     RestaurantQueueMessage *message,
     long message_type
+);
+
+int shared_memory_receive_cashier_order(
+    SharedMemory *memory,
+    RestaurantQueueMessage *message,
+    int cashier_number
 );
 
 int shared_memory_enter_restaurant(

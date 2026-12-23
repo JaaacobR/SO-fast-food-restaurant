@@ -175,6 +175,7 @@ int client_run(
     int cashier_number = 0;
     int queue_length = 0;
     int opened_cashier_number = 0;
+    int priority_client;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
@@ -241,8 +242,25 @@ int client_run(
         snapshot.config.max_customers
     );
 
+    srand(
+        snapshot.config.random_seed +
+        (unsigned int)client_number
+    );
+
+    priority_client =
+        rand() % 100 < RESTAURANT_PRIORITY_CLIENT_PERCENT;
+
+    if (priority_client) {
+        printf(
+            "Klient %d: posiada ograniczenia sprawności i otrzymuje "
+            "priorytet obsługi.\n",
+            client_number
+        );
+    }
+
     if (!shared_memory_reserve_shortest_cashier(
             &shared_memory,
+            priority_client,
             &cashier_number,
             &queue_length,
             &opened_cashier_number
@@ -287,22 +305,28 @@ int client_run(
             }
         }
 
-        order.message_type = shared_memory_cashier_order_type(
-            cashier_number
-        );
+        order.message_type = priority_client
+            ? shared_memory_cashier_priority_order_type(cashier_number)
+            : shared_memory_cashier_order_type(cashier_number);
         order.cashier_number = cashier_number;
+        order.priority_client = priority_client;
 
-        printf(
-            "Klient %d: wybrał kasę %d; długość kolejki po dołączeniu: %d.\n",
-            client_number,
-            cashier_number,
-            queue_length
-        );
-
-        srand(
-            snapshot.config.random_seed +
-            (unsigned int)client_number
-        );
+        if (priority_client) {
+            printf(
+                "Klient %d: omija kolejkę i kieruje się bezpośrednio do "
+                "kasy %d; oczekujących pozostaje %d.\n",
+                client_number,
+                cashier_number,
+                queue_length
+            );
+        } else {
+            printf(
+                "Klient %d: wybrał kasę %d; długość kolejki po dołączeniu: %d.\n",
+                client_number,
+                cashier_number,
+                queue_length
+            );
+        }
 
         order.item_count = 1 + rand() % RESTAURANT_QUEUE_ITEM_LIMIT;
 
@@ -319,7 +343,8 @@ int client_run(
                 client_number
             );
 
-            if (!shared_memory_release_cashier_queue(
+            if (!priority_client &&
+                !shared_memory_release_cashier_queue(
                     &shared_memory,
                     cashier_number
                 )) {
