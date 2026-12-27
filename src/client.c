@@ -77,6 +77,28 @@ static int client_replacement_request_is_valid(
     return 1;
 }
 
+static int client_bathroom_result_is_valid(
+    const RestaurantQueueMessage *result,
+    int client_number
+)
+{
+    if (result == NULL ||
+        result->message_type !=
+            shared_memory_client_response_type(client_number) ||
+        result->kind != RESTAURANT_MESSAGE_BATHROOM_RESULT ||
+        result->client_number != client_number ||
+        result->item_count != 0 ||
+        result->payment_accepted != 1 ||
+        (result->total_price_cents != 0 &&
+         result->total_price_cents != RESTAURANT_BATHROOM_FEE_CENTS) ||
+        result->cashier_number < FIRST_CASHIER_NUMBER ||
+        result->cashier_number > MAX_CASHIERS) {
+        return 0;
+    }
+
+    return 1;
+}
+
 static int parse_client_number(
     const char *text,
     int *client_number
@@ -176,6 +198,8 @@ int client_run(
     int queue_length = 0;
     int opened_cashier_number = 0;
     int priority_client;
+    int payment_received = 0;
+    int meal_purchased = 0;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
@@ -400,6 +424,8 @@ int client_run(
                         );
                         procedure_result = EXIT_FAILURE;
                     } else if (payment.payment_accepted) {
+                        payment_received = 1;
+                        meal_purchased = 1;
                         printf(
                             "Klient %d: kasa %d naliczyła %d.%02d zł; "
                             "płatność została zaakceptowana.\n",
@@ -409,6 +435,7 @@ int client_run(
                             payment.total_price_cents % 100
                         );
                     } else {
+                        payment_received = 1;
                         printf(
                             "Klient %d: zrezygnował z zamówienia; "
                             "płatność nie została pobrana.\n",
@@ -492,6 +519,67 @@ int client_run(
                     );
                     procedure_result = EXIT_FAILURE;
                     break;
+                }
+            }
+
+            if (payment_received &&
+                rand() % 100 < RESTAURANT_BATHROOM_USAGE_PERCENT) {
+                RestaurantQueueMessage bathroom_request = {
+                    .message_type = shared_memory_cashier_order_type(
+                        payment.cashier_number
+                    ),
+                    .kind = RESTAURANT_MESSAGE_BATHROOM_REQUEST,
+                    .client_number = client_number,
+                    .item_count = 0,
+                    .cashier_number = payment.cashier_number,
+                    .meal_purchased = meal_purchased
+                };
+                RestaurantQueueMessage bathroom_result;
+
+                printf(
+                    "Klient %d: prosi o dostęp do łazienki.\n",
+                    client_number
+                );
+
+                if (!shared_memory_send_message(
+                        &shared_memory,
+                        &bathroom_request
+                    ) ||
+                    !shared_memory_receive_message(
+                        &shared_memory,
+                        &bathroom_result,
+                        shared_memory_client_response_type(client_number)
+                    )) {
+                    fprintf(
+                        stderr,
+                        "Klient %d: nie udało się rozliczyć dostępu "
+                        "do łazienki.\n",
+                        client_number
+                    );
+                    procedure_result = EXIT_FAILURE;
+                } else if (!client_bathroom_result_is_valid(
+                        &bathroom_result,
+                        client_number
+                    )) {
+                    fprintf(
+                        stderr,
+                        "Klient %d: otrzymał nieprawidłowe rozliczenie "
+                        "łazienki.\n",
+                        client_number
+                    );
+                    procedure_result = EXIT_FAILURE;
+                } else if (bathroom_result.total_price_cents == 0) {
+                    printf(
+                        "Klient %d: dostęp do łazienki jest bezpłatny "
+                        "dzięki zakupowi.\n",
+                        client_number
+                    );
+                } else {
+                    printf(
+                        "Klient %d: kasa pobrała 5,00 zł za dostęp "
+                        "do łazienki bez zakupu.\n",
+                        client_number
+                    );
                 }
             }
         }

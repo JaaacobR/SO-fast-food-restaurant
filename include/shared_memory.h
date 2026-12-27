@@ -22,7 +22,9 @@ enum {
     RESTAURANT_MAX_ORDER_CHANGES = 3,
     RESTAURANT_CASHIER_LIMIT = 4,
     RESTAURANT_MIN_CASHIERS = 2,
-    RESTAURANT_PRIORITY_CLIENT_PERCENT = 1
+    RESTAURANT_PRIORITY_CLIENT_PERCENT = 1,
+    RESTAURANT_BATHROOM_USAGE_PERCENT = 25,
+    RESTAURANT_BATHROOM_FEE_CENTS = 500
 };
 
 typedef enum {
@@ -88,7 +90,9 @@ typedef enum {
     RESTAURANT_MESSAGE_REPLACEMENT_REQUEST = 4,
     RESTAURANT_MESSAGE_ORDER_CHANGE = 5,
     RESTAURANT_MESSAGE_ORDER_CANCEL = 6,
-    RESTAURANT_MESSAGE_CASHIER_OPEN = 7
+    RESTAURANT_MESSAGE_CASHIER_OPEN = 7,
+    RESTAURANT_MESSAGE_BATHROOM_REQUEST = 8,
+    RESTAURANT_MESSAGE_BATHROOM_RESULT = 9
 } RestaurantMessageKind;
 
 typedef struct {
@@ -101,6 +105,7 @@ typedef struct {
     int payment_accepted;
     int cashier_number;
     int priority_client;
+    int meal_purchased;
     int requested_product_index;
     int order_position;
 } RestaurantQueueMessage;

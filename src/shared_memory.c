@@ -691,8 +691,13 @@ int shared_memory_send_message(
         expected_message_type = shared_memory_cashier_order_type(
             message->cashier_number
         );
+    } else if (message->kind == RESTAURANT_MESSAGE_BATHROOM_REQUEST) {
+        expected_message_type = shared_memory_cashier_order_type(
+            message->cashier_number
+        );
     } else if (message->kind == RESTAURANT_MESSAGE_PAYMENT ||
-        message->kind == RESTAURANT_MESSAGE_REPLACEMENT_REQUEST) {
+        message->kind == RESTAURANT_MESSAGE_REPLACEMENT_REQUEST ||
+        message->kind == RESTAURANT_MESSAGE_BATHROOM_RESULT) {
         expected_message_type = shared_memory_client_response_type(
             message->client_number
         );
@@ -711,7 +716,9 @@ int shared_memory_send_message(
          message->kind != RESTAURANT_MESSAGE_REPLACEMENT_REQUEST &&
          message->kind != RESTAURANT_MESSAGE_ORDER_CHANGE &&
          message->kind != RESTAURANT_MESSAGE_ORDER_CANCEL &&
-         message->kind != RESTAURANT_MESSAGE_CASHIER_OPEN)) {
+         message->kind != RESTAURANT_MESSAGE_CASHIER_OPEN &&
+         message->kind != RESTAURANT_MESSAGE_BATHROOM_REQUEST &&
+         message->kind != RESTAURANT_MESSAGE_BATHROOM_RESULT)) {
         fprintf(
             stderr,
             "Błąd kolejki komunikatów: nieprawidłowy typ komunikatu.\n"
@@ -722,8 +729,9 @@ int shared_memory_send_message(
     if ((message->priority_client != 0 &&
          message->priority_client != 1) ||
         ((message->kind != RESTAURANT_MESSAGE_ORDER &&
-          message->kind != RESTAURANT_MESSAGE_ORDER_CHANGE &&
-          message->kind != RESTAURANT_MESSAGE_ORDER_CANCEL) &&
+         message->kind != RESTAURANT_MESSAGE_ORDER_CHANGE &&
+         message->kind != RESTAURANT_MESSAGE_ORDER_CANCEL &&
+         message->kind != RESTAURANT_MESSAGE_BATHROOM_REQUEST) &&
          message->priority_client != 0)) {
         fprintf(
             stderr,
@@ -802,6 +810,22 @@ int shared_memory_send_message(
         return 0;
     }
 
+    if (message->kind == RESTAURANT_MESSAGE_BATHROOM_REQUEST &&
+        (message->client_number < 1 ||
+         message->item_count != 0 ||
+         message->priority_client != 0 ||
+         message->cashier_number < 1 ||
+         message->cashier_number > RESTAURANT_CASHIER_LIMIT ||
+         (message->meal_purchased != 0 &&
+          message->meal_purchased != 1))) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowa prośba o dostęp "
+            "do łazienki.\n"
+        );
+        return 0;
+    }
+
     if (message->kind == RESTAURANT_MESSAGE_REPLACEMENT_REQUEST &&
         (message->client_number < 1 ||
          message->item_count < 1 ||
@@ -832,6 +856,22 @@ int shared_memory_send_message(
             stderr,
             "Błąd kolejki komunikatów: nieprawidłowe potwierdzenie "
             "płatności.\n"
+        );
+        return 0;
+    }
+
+    if (message->kind == RESTAURANT_MESSAGE_BATHROOM_RESULT &&
+        (message->client_number < 1 ||
+         message->item_count != 0 ||
+         (message->total_price_cents != 0 &&
+          message->total_price_cents != RESTAURANT_BATHROOM_FEE_CENTS) ||
+         message->payment_accepted != 1 ||
+         message->cashier_number < 1 ||
+         message->cashier_number > RESTAURANT_CASHIER_LIMIT)) {
+        fprintf(
+            stderr,
+            "Błąd kolejki komunikatów: nieprawidłowe rozliczenie "
+            "dostępu do łazienki.\n"
         );
         return 0;
     }

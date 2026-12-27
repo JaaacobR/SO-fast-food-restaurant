@@ -51,6 +51,15 @@ static int cashier_message_is_valid(
             message->cashier_number == cashier_number;
     }
 
+    if (message->kind == RESTAURANT_MESSAGE_BATHROOM_REQUEST) {
+        return message->client_number >= 1 &&
+            message->item_count == 0 &&
+            message->priority_client == 0 &&
+            (message->meal_purchased == 0 ||
+             message->meal_purchased == 1) &&
+            message->cashier_number == cashier_number;
+    }
+
     if (message->kind != RESTAURANT_MESSAGE_ORDER ||
         message->client_number < 1 ||
         message->cashier_number != cashier_number ||
@@ -369,6 +378,48 @@ int cashier_run(
                 "Kasa %d: potwierdzono otwarcie stanowiska.\n",
                 cashier_number
             );
+            continue;
+        }
+
+        if (message.kind == RESTAURANT_MESSAGE_BATHROOM_REQUEST) {
+            RestaurantQueueMessage bathroom_result = {
+                .message_type = shared_memory_client_response_type(
+                    message.client_number
+                ),
+                .kind = RESTAURANT_MESSAGE_BATHROOM_RESULT,
+                .client_number = message.client_number,
+                .item_count = 0,
+                .total_price_cents = message.meal_purchased
+                    ? 0
+                    : RESTAURANT_BATHROOM_FEE_CENTS,
+                .payment_accepted = 1,
+                .cashier_number = cashier_number
+            };
+
+            if (!message.meal_purchased) {
+                printf(
+                    "Kasa %d: klient %d nie kupił posiłku; pobieram "
+                    "opłatę za łazienkę 5,00 zł.\n",
+                    cashier_number,
+                    message.client_number
+                );
+            } else {
+                printf(
+                    "Kasa %d: klient %d kupił posiłek; przyznaję "
+                    "bezpłatny dostęp do łazienki.\n",
+                    cashier_number,
+                    message.client_number
+                );
+            }
+
+            if (!shared_memory_send_message(
+                    &shared_memory,
+                    &bathroom_result
+                )) {
+                procedure_result = EXIT_FAILURE;
+                break;
+            }
+
             continue;
         }
 
