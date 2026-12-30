@@ -190,6 +190,11 @@ int shared_memory_open_cashier(
     int cashier_number
 );
 
+int shared_memory_close_least_loaded_cashier(
+    SharedMemory *memory,
+    int *cashier_number
+);
+
 int shared_memory_close_all_cashiers(
     SharedMemory *memory
 );

@@ -6,13 +6,92 @@
 #include "roles.h"
 #include "shared_memory.h"
 
+#include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+enum {
+    MANAGER_REGISTERED_CHILD_LIMIT = MAX_CLIENT_NUMBER + MAX_CASHIERS + 2,
+    MANAGER_FIFO_COMMAND_LIMIT = 64
+};
+
+static volatile sig_atomic_t manager_open_cashier_requested = 0;
+static volatile sig_atomic_t manager_close_cashier_requested = 0;
+static volatile sig_atomic_t manager_evacuation_requested = 0;
+static volatile sig_atomic_t manager_evacuation_reported = 0;
+static volatile sig_atomic_t manager_signal_error_number = 0;
+static volatile sig_atomic_t manager_registered_child_count = 0;
+static pid_t manager_registered_children[MANAGER_REGISTERED_CHILD_LIMIT];
+
+static void manager_signal_handler(int signal_number)
+{
+    if (signal_number == SIGUSR1) {
+        manager_open_cashier_requested = 1;
+        return;
+    }
+
+    if (signal_number == SIGUSR2) {
+        manager_close_cashier_requested = 1;
+        return;
+    }
+
+    if (signal_number == SIGTERM) {
+        int index;
+
+        manager_evacuation_requested = 1;
+
+        for (index = 0;
+             index < manager_registered_child_count;
+             index++) {
+            if (manager_registered_children[index] <= 0) {
+                continue;
+            }
+
+            errno = 0;
+
+            if (kill(
+                    manager_registered_children[index],
+                    SIGTERM
+                ) == -1) {
+                manager_signal_error_number = errno;
+            }
+        }
+    }
+}
+
+static void manager_register_child(pid_t process_id)
+{
+    sig_atomic_t count = manager_registered_child_count;
+
+    if (process_id <= 0 || count >= MANAGER_REGISTERED_CHILD_LIMIT) {
+        return;
+    }
+
+    manager_registered_children[count] = process_id;
+    manager_registered_child_count = count + 1;
+}
+
+static void manager_unregister_child(pid_t process_id)
+{
+    sig_atomic_t count = manager_registered_child_count;
+    int index;
+
+    for (index = 0; index < count; index++) {
+        if (manager_registered_children[index] == process_id) {
+            manager_registered_children[index] = -1;
+            return;
+        }
+    }
+}
 
 static const char *lifecycle_state_name(
     RestaurantLifecycleState state
@@ -198,6 +277,357 @@ static int manager_ignore_sigpipe(void)
     return 1;
 }
 
+static int manager_install_signal_handlers(void)
+{
+    struct sigaction action;
+
+    if (sigemptyset(&action.sa_mask) == -1) {
+        error_report_system(
+            "Błąd systemowy sigemptyset",
+            "Kierownik: nie udało się przygotować maski sygnałów."
+        );
+        return 0;
+    }
+
+    action.sa_handler = manager_signal_handler;
+    action.sa_flags = 0;
+
+    if (sigaction(SIGUSR1, &action, NULL) == -1) {
+        error_report_system(
+            "Błąd systemowy sigaction",
+            "Kierownik: nie udało się obsłużyć sygnału otwarcia kasy."
+        );
+        return 0;
+    }
+
+    if (sigaction(SIGUSR2, &action, NULL) == -1) {
+        error_report_system(
+            "Błąd systemowy sigaction",
+            "Kierownik: nie udało się obsłużyć sygnału zamknięcia kasy."
+        );
+        return 0;
+    }
+
+    if (sigaction(SIGTERM, &action, NULL) == -1) {
+        error_report_system(
+            "Błąd systemowy sigaction",
+            "Kierownik: nie udało się obsłużyć sygnału ewakuacji."
+        );
+        return 0;
+    }
+
+    return 1;
+}
+
+static int manager_create_command_fifo(
+    const char *program_path,
+    char *fifo_path,
+    size_t fifo_path_size,
+    int *fifo_fd
+)
+{
+    struct stat fifo_status;
+    int written_characters;
+
+    if (program_path == NULL || *program_path == '\0' ||
+        fifo_path == NULL || fifo_path_size == 0 || fifo_fd == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kierownika: nieprawidłowe dane tworzenia FIFO.\n"
+        );
+        return 0;
+    }
+
+    written_characters = snprintf(
+        fifo_path,
+        fifo_path_size,
+        "%s.commands.fifo",
+        program_path
+    );
+
+    if (written_characters < 0 ||
+        (size_t)written_characters >= fifo_path_size) {
+        fprintf(
+            stderr,
+            "Błąd kierownika: ścieżka FIFO jest zbyt długa.\n"
+        );
+        return 0;
+    }
+
+    errno = 0;
+
+    if (mkfifo(fifo_path, 0600) == -1 && errno != EEXIST) {
+        error_report_system(
+            "Błąd systemowy mkfifo",
+            "Kierownik: nie udało się utworzyć FIFO poleceń."
+        );
+        return 0;
+    }
+
+    errno = 0;
+
+    if (stat(fifo_path, &fifo_status) == -1) {
+        error_report_system(
+            "Błąd systemowy stat",
+            "Kierownik: nie udało się sprawdzić pliku FIFO poleceń."
+        );
+        return 0;
+    }
+
+    if (!S_ISFIFO(fifo_status.st_mode)) {
+        fprintf(
+            stderr,
+            "Błąd kierownika: istniejąca ścieżka poleceń nie jest FIFO.\n"
+        );
+        return 0;
+    }
+
+    errno = 0;
+
+    *fifo_fd = open(
+        fifo_path,
+        O_RDWR | O_NONBLOCK
+    );
+
+    if (*fifo_fd == -1) {
+        error_report_system(
+            "Błąd systemowy open",
+            "Kierownik: nie udało się otworzyć FIFO poleceń."
+        );
+        return 0;
+    }
+
+    return 1;
+}
+
+static int manager_reset_command_process_signals(void)
+{
+    struct sigaction action;
+
+    if (sigemptyset(&action.sa_mask) == -1) {
+        error_report_system(
+            "Błąd systemowy sigemptyset",
+            "Proces poleceń FIFO: nie udało się przygotować maski sygnałów."
+        );
+        return 0;
+    }
+
+    action.sa_handler = SIG_DFL;
+    action.sa_flags = 0;
+
+    if (sigaction(SIGUSR1, &action, NULL) == -1 ||
+        sigaction(SIGUSR2, &action, NULL) == -1 ||
+        sigaction(SIGTERM, &action, NULL) == -1) {
+        error_report_system(
+            "Błąd systemowy sigaction",
+            "Proces poleceń FIFO: nie udało się przywrócić sygnałów."
+        );
+        return 0;
+    }
+
+    return 1;
+}
+
+static int manager_command_signal(const char *command)
+{
+    if (command == NULL) {
+        return 0;
+    }
+
+    if (strcmp(command, "1") == 0 || strcmp(command, "OPEN") == 0) {
+        return SIGUSR1;
+    }
+
+    if (strcmp(command, "2") == 0 || strcmp(command, "CLOSE") == 0) {
+        return SIGUSR2;
+    }
+
+    if (strcmp(command, "3") == 0 ||
+        strcmp(command, "EVACUATE") == 0) {
+        return SIGTERM;
+    }
+
+    return 0;
+}
+
+static int manager_process_fifo_command(
+    char *command,
+    pid_t manager_pid
+)
+{
+    size_t command_length;
+    int signal_number;
+
+    if (command == NULL) {
+        return 0;
+    }
+
+    command_length = strlen(command);
+
+    while (command_length > 0 &&
+           isspace((unsigned char)command[command_length - 1])) {
+        command[command_length - 1] = '\0';
+        command_length--;
+    }
+
+    while (*command != '\0' && isspace((unsigned char)*command)) {
+        command++;
+    }
+
+    signal_number = manager_command_signal(command);
+
+    if (signal_number == 0) {
+        fprintf(
+            stderr,
+            "Błąd FIFO: nieznane polecenie '%s'. Użyj 1, 2 albo 3.\n",
+            command
+        );
+        return 1;
+    }
+
+    errno = 0;
+
+    if (kill(manager_pid, signal_number) == -1) {
+        if (errno == ESRCH) {
+            return 0;
+        }
+
+        error_report_system(
+            "Błąd systemowy kill",
+            "Proces poleceń FIFO: nie udało się przekazać sygnału kierownikowi."
+        );
+        return 0;
+    }
+
+    printf(
+        "Proces poleceń FIFO: przekazano kierownikowi polecenie '%s'.\n",
+        command
+    );
+
+    return 1;
+}
+
+static int manager_command_process_run(
+    int fifo_fd,
+    pid_t manager_pid
+)
+{
+    char command[MANAGER_FIFO_COMMAND_LIMIT];
+    size_t command_length = 0;
+
+    for (;;) {
+        char character;
+        ssize_t read_bytes;
+
+        errno = 0;
+        read_bytes = read(fifo_fd, &character, sizeof(character));
+
+        if (read_bytes == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            error_report_system(
+                "Błąd systemowy read",
+                "Proces poleceń FIFO: nie udało się odczytać polecenia."
+            );
+            return 0;
+        }
+
+        if (read_bytes == 0) {
+            return 1;
+        }
+
+        if (character != '\n') {
+            if (command_length + 1 >= sizeof(command)) {
+                fprintf(
+                    stderr,
+                    "Błąd FIFO: polecenie jest zbyt długie.\n"
+                );
+                command_length = 0;
+                continue;
+            }
+
+            command[command_length] = character;
+            command_length++;
+            continue;
+        }
+
+        command[command_length] = '\0';
+
+        if (!manager_process_fifo_command(command, manager_pid)) {
+            return 1;
+        }
+
+        command_length = 0;
+    }
+}
+
+static pid_t manager_start_command_process(
+    int fifo_fd
+)
+{
+    pid_t process_id;
+
+    errno = 0;
+    process_id = fork();
+
+    if (process_id == -1) {
+        error_report_system(
+            "Błąd systemowy fork",
+            "Kierownik: nie udało się utworzyć procesu obsługi FIFO."
+        );
+        return -1;
+    }
+
+    if (process_id == 0) {
+        int file_flags;
+        int procedure_result;
+
+        if (!manager_reset_command_process_signals()) {
+            _exit(EXIT_FAILURE);
+        }
+
+        errno = 0;
+        file_flags = fcntl(fifo_fd, F_GETFL);
+
+        if (file_flags == -1) {
+            error_report_system(
+                "Błąd systemowy fcntl",
+                "Proces poleceń FIFO: nie udało się odczytać trybu FIFO."
+            );
+            _exit(EXIT_FAILURE);
+        }
+
+        errno = 0;
+
+        if (fcntl(fifo_fd, F_SETFL, file_flags & ~O_NONBLOCK) == -1) {
+            error_report_system(
+                "Błąd systemowy fcntl",
+                "Proces poleceń FIFO: nie udało się włączyć blokującego "
+                "odczytu FIFO."
+            );
+            _exit(EXIT_FAILURE);
+        }
+
+        procedure_result = manager_command_process_run(
+            fifo_fd,
+            getppid()
+        );
+
+        if (!error_close_fd(
+                fifo_fd,
+                "Proces poleceń FIFO: nie udało się zamknąć FIFO."
+            )) {
+            procedure_result = 0;
+        }
+
+        _exit(procedure_result ? EXIT_SUCCESS : EXIT_FAILURE);
+    }
+
+    return process_id;
+}
+
 static int manager_log_event(
     int log_write_fd,
     const char *event
@@ -218,6 +648,147 @@ static int manager_log_event(
     }
 
     return 1;
+}
+
+static int manager_open_cashier_by_command(
+    SharedMemory *memory,
+    int log_write_fd
+)
+{
+    RestaurantSharedData snapshot;
+    RestaurantQueueMessage message;
+    int cashier_number = 0;
+    int index;
+
+    if (!shared_memory_read_snapshot(memory, &snapshot)) {
+        return 0;
+    }
+
+    for (index = 0; index < MAX_CASHIERS; index++) {
+        if (snapshot.status.cashier_states[index] ==
+                RESTAURANT_CASHIER_CLOSED) {
+            cashier_number = index + FIRST_CASHIER_NUMBER;
+            break;
+        }
+    }
+
+    if (cashier_number == 0) {
+        printf(
+            "Kierownik: polecenie otwarcia kasy odrzucone; "
+            "wszystkie stanowiska są już otwarte albo zamykane.\n"
+        );
+        return 1;
+    }
+
+    if (!shared_memory_open_cashier(memory, cashier_number)) {
+        return 0;
+    }
+
+    message = (RestaurantQueueMessage){
+        .message_type = shared_memory_cashier_order_type(cashier_number),
+        .kind = RESTAURANT_MESSAGE_CASHIER_OPEN,
+        .cashier_number = cashier_number
+    };
+
+    if (!shared_memory_send_message(memory, &message)) {
+        return 0;
+    }
+
+    printf(
+        "Kierownik: polecenie sygnału 1 otworzyło kasę %d.\n",
+        cashier_number
+    );
+
+    if (!manager_log_event(
+            log_write_fd,
+            "Kierownik: ręcznie otwarto stanowisko kasowe."
+        )) {
+        return 0;
+    }
+
+    return 1;
+}
+
+static int manager_close_cashier_by_command(
+    SharedMemory *memory,
+    int log_write_fd
+)
+{
+    int cashier_number;
+
+    if (!shared_memory_close_least_loaded_cashier(
+            memory,
+            &cashier_number
+        )) {
+        return 1;
+    }
+
+    printf(
+        "Kierownik: polecenie sygnału 2 rozpoczęło zamykanie kasy %d "
+        "z najkrótszą kolejką.\n",
+        cashier_number
+    );
+
+    if (!manager_log_event(
+            log_write_fd,
+            "Kierownik: ręcznie rozpoczęto zamykanie stanowiska kasowego."
+        )) {
+        return 0;
+    }
+
+    return 1;
+}
+
+static int manager_process_pending_commands(
+    SharedMemory *memory,
+    int log_write_fd
+)
+{
+    int command_result = 1;
+
+    if (manager_signal_error_number != 0) {
+        errno = (int)manager_signal_error_number;
+        error_report_system(
+            "Błąd systemowy kill",
+            "Kierownik: nie udało się wysłać sygnału do procesu potomnego."
+        );
+        manager_signal_error_number = 0;
+        command_result = 0;
+    }
+
+    if (manager_open_cashier_requested) {
+        manager_open_cashier_requested = 0;
+
+        if (!manager_open_cashier_by_command(memory, log_write_fd)) {
+            command_result = 0;
+        }
+    }
+
+    if (manager_close_cashier_requested) {
+        manager_close_cashier_requested = 0;
+
+        if (!manager_close_cashier_by_command(memory, log_write_fd)) {
+            command_result = 0;
+        }
+    }
+
+    if (manager_evacuation_requested &&
+        !manager_evacuation_reported) {
+        manager_evacuation_reported = 1;
+        printf(
+            "Kierownik: otrzymano sygnał 3; rozpoczęto natychmiastową "
+            "ewakuację klientów i obsługi.\n"
+        );
+
+        if (!manager_log_event(
+                log_write_fd,
+                "Kierownik: rozpoczęto ewakuację po sygnale SIGTERM."
+            )) {
+            command_result = 0;
+        }
+    }
+
+    return command_result;
 }
 
 static pid_t manager_start_logger(
@@ -336,6 +907,7 @@ static pid_t manager_start_logger(
     }
 
     *log_write_fd = logger_pipe[1];
+    manager_register_child(process_id);
 
     return process_id;
 }
@@ -445,6 +1017,7 @@ static pid_t manager_start_role_process(
     );
 
     *read_fd = role_pipe[0];
+    manager_register_child(process_id);
 
     return process_id;
 }
@@ -562,6 +1135,8 @@ static int manager_wait_for_process(
 
         return 0;
     }
+
+    manager_unregister_child(process_id);
 
     if (WIFEXITED(process_status)) {
         if (WEXITSTATUS(process_status) == EXIT_SUCCESS) {
@@ -758,18 +1333,22 @@ int manager_run(
 
     pid_t logger_pid = -1;
     pid_t cook_pid = -1;
+    pid_t command_pid = -1;
     pid_t cashier_pids[MAX_CASHIERS];
     pid_t client_pids[MAX_CLIENT_NUMBER];
     pid_t cashier_pid;
     pid_t client_pid;
 
     int logger_write_fd = -1;
+    int command_fifo_fd = -1;
     int cook_read_fd = -1;
     int cashier_read_fds[MAX_CASHIERS];
     int client_read_fds[MAX_CLIENT_NUMBER];
     int cashier_count = 0;
     int client_count = 0;
     int simulation_result = EXIT_SUCCESS;
+    int command_fifo_created = 0;
+    char command_fifo_path[PATH_MAX];
     int index;
     int process_finished;
 
@@ -796,6 +1375,10 @@ int manager_run(
         return EXIT_FAILURE;
     }
 
+    if (!manager_install_signal_handlers()) {
+        return EXIT_FAILURE;
+    }
+
     printf(
         "Kierownik: tworzę pamięć współdzieloną restauracji.\n"
     );
@@ -812,6 +1395,42 @@ int manager_run(
     printf(
         "Kierownik: pamięć współdzielona została utworzona.\n"
     );
+
+    printf(
+        "Kierownik: tworzę FIFO poleceń dla ręcznego sterowania kasami.\n"
+    );
+
+    if (!manager_create_command_fifo(
+            program_path,
+            command_fifo_path,
+            sizeof(command_fifo_path),
+            &command_fifo_fd
+        )) {
+        simulation_result = EXIT_FAILURE;
+    } else {
+        command_fifo_created = 1;
+        command_pid = manager_start_command_process(command_fifo_fd);
+
+        if (command_pid == -1) {
+            simulation_result = EXIT_FAILURE;
+        } else {
+            printf(
+                "Kierownik: FIFO poleceń jest dostępne pod ścieżką %s.\n",
+                command_fifo_path
+            );
+            printf(
+                "Kierownik: polecenia FIFO: 1=otwarcie, 2=zamknięcie, "
+                "3=ewakuacja.\n"
+            );
+        }
+    }
+
+    if (!manager_process_pending_commands(
+            &shared_memory,
+            -1
+        )) {
+        simulation_result = EXIT_FAILURE;
+    }
 
     printf(
         "Kierownik: uruchamiam osobny proces loggera.\n"
@@ -992,6 +1611,10 @@ int manager_run(
         simulation_result = EXIT_FAILURE;
     } else {
         for (index = 0; index < MIN_CASHIERS; index++) {
+            if (manager_evacuation_requested) {
+                break;
+            }
+
             cashier_pid = manager_start_cashier(
                 program_path,
                 index + FIRST_CASHIER_NUMBER,
@@ -1040,6 +1663,10 @@ int manager_run(
         }
 
         for (index = cashier_count; index < MAX_CASHIERS; index++) {
+            if (manager_evacuation_requested) {
+                break;
+            }
+
             cashier_pid = manager_start_cashier(
                 program_path,
                 index + FIRST_CASHIER_NUMBER,
@@ -1101,6 +1728,10 @@ int manager_run(
         simulation_result = EXIT_FAILURE;
     } else {
         for (index = 0; index < config->client_count; index++) {
+            if (manager_evacuation_requested) {
+                break;
+            }
+
             client_pid = manager_start_client(
                 program_path,
                 index + FIRST_CLIENT_NUMBER,
@@ -1130,7 +1761,8 @@ int manager_run(
             }
         }
 
-        if (client_count < config->client_count) {
+        if (client_count < config->client_count &&
+            !manager_evacuation_requested) {
             fprintf(
                 stderr,
                 "Błąd kierownika: nie uruchomiono wszystkich "
@@ -1192,6 +1824,13 @@ int manager_run(
                 )) {
                 simulation_result = EXIT_FAILURE;
             }
+
+            if (!manager_process_pending_commands(
+                    &shared_memory,
+                    logger_write_fd
+                )) {
+                simulation_result = EXIT_FAILURE;
+            }
         }
 
         if (!manager_log_event(
@@ -1200,6 +1839,13 @@ int manager_run(
             )) {
             simulation_result = EXIT_FAILURE;
         }
+    }
+
+    if (!manager_process_pending_commands(
+            &shared_memory,
+            logger_write_fd
+        )) {
+        simulation_result = EXIT_FAILURE;
     }
 
     printf(
@@ -1341,6 +1987,53 @@ int manager_run(
             &shared_memory
         )) {
         simulation_result = EXIT_FAILURE;
+    }
+
+    if (command_pid != -1) {
+        errno = 0;
+
+        if (kill(command_pid, SIGTERM) == -1 && errno != ESRCH) {
+            error_report_system(
+                "Błąd systemowy kill",
+                "Kierownik: nie udało się zakończyć procesu obsługi FIFO."
+            );
+            simulation_result = EXIT_FAILURE;
+        }
+
+        if (!manager_wait_for_process(
+                command_pid,
+                "proces poleceń FIFO",
+                0
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        command_pid = -1;
+    }
+
+    if (command_fifo_fd >= 0) {
+        if (!error_close_fd(
+                command_fifo_fd,
+                "Kierownik: nie udało się zamknąć FIFO poleceń."
+            )) {
+            simulation_result = EXIT_FAILURE;
+        }
+
+        command_fifo_fd = -1;
+    }
+
+    if (command_fifo_created) {
+        errno = 0;
+
+        if (unlink(command_fifo_path) == -1 && errno != ENOENT) {
+            error_report_system(
+                "Błąd systemowy unlink",
+                "Kierownik: nie udało się usunąć FIFO poleceń."
+            );
+            simulation_result = EXIT_FAILURE;
+        }
+
+        command_fifo_created = 0;
     }
 
     printf(

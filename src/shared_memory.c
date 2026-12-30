@@ -1180,6 +1180,75 @@ int shared_memory_open_cashier(
     return operation_result;
 }
 
+int shared_memory_close_least_loaded_cashier(
+    SharedMemory *memory,
+    int *cashier_number
+)
+{
+    int candidate_index = -1;
+    int index;
+    int operation_result = 1;
+
+    if (cashier_number == NULL) {
+        fprintf(
+            stderr,
+            "Błąd kolejki kas: nieprawidłowe miejsce na numer kasy.\n"
+        );
+        return 0;
+    }
+
+    if (!shared_memory_lock(memory)) {
+        return 0;
+    }
+
+    if (memory->data->status.active_cashiers <= RESTAURANT_MIN_CASHIERS) {
+        fprintf(
+            stderr,
+            "Błąd kolejki kas: muszą pozostać co najmniej dwie kasy.\n"
+        );
+        if (!shared_memory_unlock(memory)) {
+            return 0;
+        }
+        return 0;
+    }
+
+    for (index = 0; index < RESTAURANT_CASHIER_LIMIT; index++) {
+        if (memory->data->status.cashier_states[index] !=
+                RESTAURANT_CASHIER_OPEN) {
+            continue;
+        }
+
+        if (candidate_index == -1 ||
+            memory->data->status.cashier_queue_lengths[index] <
+            memory->data->status.cashier_queue_lengths[candidate_index]) {
+            candidate_index = index;
+        }
+    }
+
+    if (candidate_index == -1) {
+        fprintf(
+            stderr,
+            "Błąd kolejki kas: nie znaleziono kasy możliwej do zamknięcia.\n"
+        );
+        if (!shared_memory_unlock(memory)) {
+            return 0;
+        }
+        return 0;
+    }
+
+    memory->data->status.cashier_states[candidate_index] =
+        RESTAURANT_CASHIER_CLOSING;
+    memory->data->status.active_cashiers--;
+    memory->data->update_number++;
+    *cashier_number = candidate_index + 1;
+
+    if (!shared_memory_unlock(memory)) {
+        operation_result = 0;
+    }
+
+    return operation_result;
+}
+
 int shared_memory_close_all_cashiers(
     SharedMemory *memory
 )
