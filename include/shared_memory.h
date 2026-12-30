@@ -24,7 +24,10 @@ enum {
     RESTAURANT_MIN_CASHIERS = 2,
     RESTAURANT_PRIORITY_CLIENT_PERCENT = 1,
     RESTAURANT_BATHROOM_USAGE_PERCENT = 25,
-    RESTAURANT_BATHROOM_FEE_CENTS = 500
+    RESTAURANT_BATHROOM_FEE_CENTS = 500,
+    RESTAURANT_BATHROOM_WOMEN_CAPACITY = 3,
+    RESTAURANT_BATHROOM_MEN_CAPACITY = 4,
+    RESTAURANT_BATHROOM_ACCESSIBLE_CAPACITY = 1
 };
 
 typedef enum {
@@ -40,6 +43,12 @@ typedef enum {
     RESTAURANT_CASHIER_CLOSING
 } RestaurantCashierState;
 
+typedef enum {
+    RESTAURANT_BATHROOM_WOMEN = 0,
+    RESTAURANT_BATHROOM_MEN,
+    RESTAURANT_BATHROOM_ACCESSIBLE
+} RestaurantBathroomType;
+
 typedef struct {
     RestaurantLifecycleState lifecycle;
     int customers_inside;
@@ -47,6 +56,9 @@ typedef struct {
     int active_cashiers;
     int cashier_queue_lengths[RESTAURANT_CASHIER_LIMIT];
     RestaurantCashierState cashier_states[RESTAURANT_CASHIER_LIMIT];
+    int women_bathroom_inside;
+    int men_bathroom_inside;
+    int accessible_bathroom_inside;
     int active_cook;
     int active_logger;
     int manager_active;
@@ -106,6 +118,8 @@ typedef struct {
     int cashier_number;
     int priority_client;
     int meal_purchased;
+    RestaurantBathroomType bathroom_type;
+    int bathroom_access_granted;
     int requested_product_index;
     int order_position;
 } RestaurantQueueMessage;
@@ -187,6 +201,22 @@ int shared_memory_receive_cashier_order(
     SharedMemory *memory,
     RestaurantQueueMessage *message,
     int cashier_number
+);
+
+typedef enum {
+    SHARED_MEMORY_BATHROOM_ERROR = -1,
+    SHARED_MEMORY_BATHROOM_FULL = 0,
+    SHARED_MEMORY_BATHROOM_ENTERED = 1
+} SharedMemoryBathroomResult;
+
+SharedMemoryBathroomResult shared_memory_enter_bathroom(
+    SharedMemory *memory,
+    RestaurantBathroomType bathroom_type
+);
+
+int shared_memory_leave_bathroom(
+    SharedMemory *memory,
+    RestaurantBathroomType bathroom_type
 );
 
 int shared_memory_enter_restaurant(

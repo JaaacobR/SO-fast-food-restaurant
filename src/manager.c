@@ -150,6 +150,16 @@ static int manager_report_state(
         );
     }
 
+    printf(
+        "  Łazienki: damska=%d/%d, męska=%d/%d, dostępna=%d/%d.\n",
+        snapshot.status.women_bathroom_inside,
+        RESTAURANT_BATHROOM_WOMEN_CAPACITY,
+        snapshot.status.men_bathroom_inside,
+        RESTAURANT_BATHROOM_MEN_CAPACITY,
+        snapshot.status.accessible_bathroom_inside,
+        RESTAURANT_BATHROOM_ACCESSIBLE_CAPACITY
+    );
+
     printf("  Stan pojemników:\n");
 
     for (index = 0; index < MENU_ITEM_COUNT; index++) {

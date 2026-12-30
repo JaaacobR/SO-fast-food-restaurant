@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const char *client_product_name(
     int product_index
@@ -79,7 +80,8 @@ static int client_replacement_request_is_valid(
 
 static int client_bathroom_result_is_valid(
     const RestaurantQueueMessage *result,
-    int client_number
+    int client_number,
+    RestaurantBathroomType expected_bathroom_type
 )
 {
     if (result == NULL ||
@@ -88,7 +90,14 @@ static int client_bathroom_result_is_valid(
         result->kind != RESTAURANT_MESSAGE_BATHROOM_RESULT ||
         result->client_number != client_number ||
         result->item_count != 0 ||
-        result->payment_accepted != 1 ||
+        result->bathroom_type != expected_bathroom_type ||
+        (result->bathroom_access_granted != 0 &&
+         result->bathroom_access_granted != 1) ||
+        (result->bathroom_access_granted == 0 &&
+         (result->payment_accepted != 0 ||
+          result->total_price_cents != 0)) ||
+        (result->bathroom_access_granted == 1 &&
+         result->payment_accepted != 1) ||
         (result->total_price_cents != 0 &&
          result->total_price_cents != RESTAURANT_BATHROOM_FEE_CENTS) ||
         result->cashier_number < FIRST_CASHIER_NUMBER ||
@@ -97,6 +106,48 @@ static int client_bathroom_result_is_valid(
     }
 
     return 1;
+}
+
+static const char *client_bathroom_name(
+    RestaurantBathroomType bathroom_type
+)
+{
+    switch (bathroom_type) {
+        case RESTAURANT_BATHROOM_WOMEN:
+            return "damskiej";
+
+        case RESTAURANT_BATHROOM_MEN:
+            return "męskiej";
+
+        case RESTAURANT_BATHROOM_ACCESSIBLE:
+            return "dla osób z ograniczeniami sprawności";
+    }
+
+    return "nieznanej";
+}
+
+static int client_wait_in_bathroom(void)
+{
+    struct timespec waiting_time = {
+        .tv_sec = 0,
+        .tv_nsec = 100000000L
+    };
+
+    for (;;) {
+        errno = 0;
+
+        if (nanosleep(&waiting_time, &waiting_time) == 0) {
+            return 1;
+        }
+
+        if (errno != EINTR) {
+            error_report_system(
+                "Błąd systemowy nanosleep",
+                "Klient: nie udało się odczekać pobytu w łazience."
+            );
+            return 0;
+        }
+    }
 }
 
 static int parse_client_number(
@@ -200,6 +251,7 @@ int client_run(
     int priority_client;
     int payment_received = 0;
     int meal_purchased = 0;
+    RestaurantBathroomType bathroom_type;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
@@ -275,11 +327,16 @@ int client_run(
         rand() % 100 < RESTAURANT_PRIORITY_CLIENT_PERCENT;
 
     if (priority_client) {
+        bathroom_type = RESTAURANT_BATHROOM_ACCESSIBLE;
         printf(
             "Klient %d: posiada ograniczenia sprawności i otrzymuje "
             "priorytet obsługi.\n",
             client_number
         );
+    } else if (rand() % 2 == 0) {
+        bathroom_type = RESTAURANT_BATHROOM_WOMEN;
+    } else {
+        bathroom_type = RESTAURANT_BATHROOM_MEN;
     }
 
     if (!shared_memory_reserve_shortest_cashier(
@@ -532,7 +589,8 @@ int client_run(
                     .client_number = client_number,
                     .item_count = 0,
                     .cashier_number = payment.cashier_number,
-                    .meal_purchased = meal_purchased
+                    .meal_purchased = meal_purchased,
+                    .bathroom_type = bathroom_type
                 };
                 RestaurantQueueMessage bathroom_result;
 
@@ -559,7 +617,8 @@ int client_run(
                     procedure_result = EXIT_FAILURE;
                 } else if (!client_bathroom_result_is_valid(
                         &bathroom_result,
-                        client_number
+                        client_number,
+                        bathroom_type
                     )) {
                     fprintf(
                         stderr,
@@ -568,18 +627,37 @@ int client_run(
                         client_number
                     );
                     procedure_result = EXIT_FAILURE;
+                } else if (!bathroom_result.bathroom_access_granted) {
+                    printf(
+                        "Klient %d: łazienka %s jest pełna; dostęp "
+                        "nie został przyznany.\n",
+                        client_number,
+                        client_bathroom_name(bathroom_type)
+                    );
                 } else if (bathroom_result.total_price_cents == 0) {
                     printf(
-                        "Klient %d: dostęp do łazienki jest bezpłatny "
+                        "Klient %d: uzyskał bezpłatny dostęp do łazienki %s "
                         "dzięki zakupowi.\n",
-                        client_number
+                        client_number,
+                        client_bathroom_name(bathroom_type)
                     );
                 } else {
                     printf(
-                        "Klient %d: kasa pobrała 5,00 zł za dostęp "
-                        "do łazienki bez zakupu.\n",
-                        client_number
+                        "Klient %d: kasa pobrała 5,00 zł za dostęp do "
+                        "łazienki %s bez zakupu.\n",
+                        client_number,
+                        client_bathroom_name(bathroom_type)
                     );
+                }
+
+                if (bathroom_result.bathroom_access_granted) {
+                    if (!client_wait_in_bathroom() ||
+                        !shared_memory_leave_bathroom(
+                            &shared_memory,
+                            bathroom_type
+                        )) {
+                        procedure_result = EXIT_FAILURE;
+                    }
                 }
             }
         }

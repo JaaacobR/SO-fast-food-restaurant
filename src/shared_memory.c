@@ -491,6 +491,9 @@ int shared_memory_publish_status(
 {
     int operation_result = 1;
     int active_cashiers;
+    int women_bathroom_inside;
+    int men_bathroom_inside;
+    int accessible_bathroom_inside;
     int queue_lengths[RESTAURANT_CASHIER_LIMIT];
     RestaurantCashierState cashier_states[RESTAURANT_CASHIER_LIMIT];
     int index;
@@ -508,6 +511,10 @@ int shared_memory_publish_status(
     }
 
     active_cashiers = memory->data->status.active_cashiers;
+    women_bathroom_inside = memory->data->status.women_bathroom_inside;
+    men_bathroom_inside = memory->data->status.men_bathroom_inside;
+    accessible_bathroom_inside =
+        memory->data->status.accessible_bathroom_inside;
 
     for (index = 0; index < RESTAURANT_CASHIER_LIMIT; index++) {
         queue_lengths[index] =
@@ -524,6 +531,10 @@ int shared_memory_publish_status(
     }
 
     memory->data->status.active_cashiers = active_cashiers;
+    memory->data->status.women_bathroom_inside = women_bathroom_inside;
+    memory->data->status.men_bathroom_inside = men_bathroom_inside;
+    memory->data->status.accessible_bathroom_inside =
+        accessible_bathroom_inside;
 
     memory->data->update_number++;
 
@@ -814,6 +825,9 @@ int shared_memory_send_message(
         (message->client_number < 1 ||
          message->item_count != 0 ||
          message->priority_client != 0 ||
+         message->bathroom_type < RESTAURANT_BATHROOM_WOMEN ||
+         message->bathroom_type > RESTAURANT_BATHROOM_ACCESSIBLE ||
+         message->bathroom_access_granted != 0 ||
          message->cashier_number < 1 ||
          message->cashier_number > RESTAURANT_CASHIER_LIMIT ||
          (message->meal_purchased != 0 &&
@@ -863,6 +877,15 @@ int shared_memory_send_message(
     if (message->kind == RESTAURANT_MESSAGE_BATHROOM_RESULT &&
         (message->client_number < 1 ||
          message->item_count != 0 ||
+         message->bathroom_type < RESTAURANT_BATHROOM_WOMEN ||
+         message->bathroom_type > RESTAURANT_BATHROOM_ACCESSIBLE ||
+         (message->bathroom_access_granted != 0 &&
+          message->bathroom_access_granted != 1) ||
+         (message->bathroom_access_granted == 0 &&
+          (message->payment_accepted != 0 ||
+           message->total_price_cents != 0)) ||
+         (message->bathroom_access_granted == 1 &&
+          message->payment_accepted != 1) ||
          (message->total_price_cents != 0 &&
           message->total_price_cents != RESTAURANT_BATHROOM_FEE_CENTS) ||
          message->payment_accepted != 1 ||
@@ -1331,6 +1354,106 @@ int shared_memory_leave_restaurant(
         "Pamięć współdzielona: nie udało się zwolnić miejsca "
         "dla klienta."
     );
+}
+
+SharedMemoryBathroomResult shared_memory_enter_bathroom(
+    SharedMemory *memory,
+    RestaurantBathroomType bathroom_type
+)
+{
+    int *inside_count;
+    int capacity;
+    SharedMemoryBathroomResult result;
+
+    if (!shared_memory_validate(memory)) {
+        return SHARED_MEMORY_BATHROOM_ERROR;
+    }
+
+    if (bathroom_type == RESTAURANT_BATHROOM_WOMEN) {
+        inside_count = &memory->data->status.women_bathroom_inside;
+        capacity = RESTAURANT_BATHROOM_WOMEN_CAPACITY;
+    } else if (bathroom_type == RESTAURANT_BATHROOM_MEN) {
+        inside_count = &memory->data->status.men_bathroom_inside;
+        capacity = RESTAURANT_BATHROOM_MEN_CAPACITY;
+    } else if (bathroom_type == RESTAURANT_BATHROOM_ACCESSIBLE) {
+        inside_count = &memory->data->status.accessible_bathroom_inside;
+        capacity = RESTAURANT_BATHROOM_ACCESSIBLE_CAPACITY;
+    } else {
+        fprintf(
+            stderr,
+            "Błąd łazienki: nieprawidłowy typ pomieszczenia.\n"
+        );
+        return SHARED_MEMORY_BATHROOM_ERROR;
+    }
+
+    if (!shared_memory_lock(memory)) {
+        return SHARED_MEMORY_BATHROOM_ERROR;
+    }
+
+    if (*inside_count < 0 || *inside_count > capacity) {
+        fprintf(
+            stderr,
+            "Błąd pamięci współdzielonej: nieprawidłowa liczba osób "
+            "w łazience.\n"
+        );
+        result = SHARED_MEMORY_BATHROOM_ERROR;
+    } else if (*inside_count == capacity) {
+        result = SHARED_MEMORY_BATHROOM_FULL;
+    } else {
+        (*inside_count)++;
+        memory->data->update_number++;
+        result = SHARED_MEMORY_BATHROOM_ENTERED;
+    }
+
+    if (!shared_memory_unlock(memory)) {
+        result = SHARED_MEMORY_BATHROOM_ERROR;
+    }
+
+    return result;
+}
+
+int shared_memory_leave_bathroom(
+    SharedMemory *memory,
+    RestaurantBathroomType bathroom_type
+)
+{
+    int *inside_count;
+
+    if (!shared_memory_validate(memory)) {
+        return 0;
+    }
+
+    if (bathroom_type == RESTAURANT_BATHROOM_WOMEN) {
+        inside_count = &memory->data->status.women_bathroom_inside;
+    } else if (bathroom_type == RESTAURANT_BATHROOM_MEN) {
+        inside_count = &memory->data->status.men_bathroom_inside;
+    } else if (bathroom_type == RESTAURANT_BATHROOM_ACCESSIBLE) {
+        inside_count = &memory->data->status.accessible_bathroom_inside;
+    } else {
+        fprintf(
+            stderr,
+            "Błąd łazienki: nieprawidłowy typ pomieszczenia.\n"
+        );
+        return 0;
+    }
+
+    if (!shared_memory_lock(memory)) {
+        return 0;
+    }
+
+    if (*inside_count <= 0) {
+        fprintf(
+            stderr,
+            "Błąd łazienki: nie można opuścić pustej łazienki.\n"
+        );
+        shared_memory_unlock(memory);
+        return 0;
+    }
+
+    (*inside_count)--;
+    memory->data->update_number++;
+
+    return shared_memory_unlock(memory);
 }
 
 int shared_memory_detach(
