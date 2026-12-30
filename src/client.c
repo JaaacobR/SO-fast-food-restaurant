@@ -252,6 +252,8 @@ int client_run(
     int payment_received = 0;
     int meal_purchased = 0;
     RestaurantBathroomType bathroom_type;
+    int child_count;
+    int party_size;
 
     if (client_number < FIRST_CLIENT_NUMBER ||
         client_number > MAX_CLIENT_NUMBER) {
@@ -289,7 +291,31 @@ int client_run(
         return EXIT_FAILURE;
     }
 
-    if (!shared_memory_enter_restaurant(&shared_memory)) {
+    srand(
+        snapshot.config.random_seed +
+        (unsigned int)client_number
+    );
+
+    priority_client =
+        rand() % 100 < RESTAURANT_PRIORITY_CLIENT_PERCENT;
+
+    if (rand() % 100 < RESTAURANT_CHILD_GROUP_PERCENT) {
+        child_count = 1 + rand() % RESTAURANT_MAX_CHILDREN_PER_GUARDIAN;
+    } else {
+        child_count = 0;
+    }
+
+    party_size = 1 + child_count;
+
+    if (priority_client || child_count > 0) {
+        bathroom_type = RESTAURANT_BATHROOM_ACCESSIBLE;
+    } else if (rand() % 2 == 0) {
+        bathroom_type = RESTAURANT_BATHROOM_WOMEN;
+    } else {
+        bathroom_type = RESTAURANT_BATHROOM_MEN;
+    }
+
+    if (!shared_memory_enter_restaurant(&shared_memory, party_size)) {
         fprintf(
             stderr,
             "Klient %d: nie udało się wejść do restauracji.\n",
@@ -318,25 +344,23 @@ int client_run(
         snapshot.config.max_customers
     );
 
-    srand(
-        snapshot.config.random_seed +
-        (unsigned int)client_number
-    );
-
-    priority_client =
-        rand() % 100 < RESTAURANT_PRIORITY_CLIENT_PERCENT;
+    if (child_count > 0) {
+        printf(
+            "Klient %d: dorosły opiekun wprowadził %d dziecko/dzieci "
+            "w wieku do %d lat; grupa liczy %d osób.\n",
+            client_number,
+            child_count,
+            RESTAURANT_CHILD_MAX_AGE,
+            party_size
+        );
+    }
 
     if (priority_client) {
-        bathroom_type = RESTAURANT_BATHROOM_ACCESSIBLE;
         printf(
             "Klient %d: posiada ograniczenia sprawności i otrzymuje "
             "priorytet obsługi.\n",
             client_number
         );
-    } else if (rand() % 2 == 0) {
-        bathroom_type = RESTAURANT_BATHROOM_WOMEN;
-    } else {
-        bathroom_type = RESTAURANT_BATHROOM_MEN;
     }
 
     if (!shared_memory_reserve_shortest_cashier(
@@ -681,7 +705,7 @@ int client_run(
     }
 
     if (entered_restaurant &&
-        !shared_memory_leave_restaurant(&shared_memory)) {
+        !shared_memory_leave_restaurant(&shared_memory, party_size)) {
         procedure_result = EXIT_FAILURE;
     }
 

@@ -27,7 +27,10 @@ enum {
     RESTAURANT_BATHROOM_FEE_CENTS = 500,
     RESTAURANT_BATHROOM_WOMEN_CAPACITY = 3,
     RESTAURANT_BATHROOM_MEN_CAPACITY = 4,
-    RESTAURANT_BATHROOM_ACCESSIBLE_CAPACITY = 1
+    RESTAURANT_BATHROOM_ACCESSIBLE_CAPACITY = 1,
+    RESTAURANT_MAX_CHILDREN_PER_GUARDIAN = 3,
+    RESTAURANT_CHILD_MAX_AGE = 6,
+    RESTAURANT_CHILD_GROUP_PERCENT = 15
 };
 
 typedef enum {
@@ -220,11 +223,13 @@ int shared_memory_leave_bathroom(
 );
 
 int shared_memory_enter_restaurant(
-    SharedMemory *memory
+    SharedMemory *memory,
+    int party_size
 );
 
 int shared_memory_leave_restaurant(
-    SharedMemory *memory
+    SharedMemory *memory,
+    int party_size
 );
 
 int shared_memory_detach(

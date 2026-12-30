@@ -1331,28 +1331,50 @@ int shared_memory_receive_cashier_order(
 }
 
 int shared_memory_enter_restaurant(
-    SharedMemory *memory
+    SharedMemory *memory,
+    int party_size
 )
 {
+    if (party_size < 1 ||
+        party_size > RESTAURANT_MAX_CHILDREN_PER_GUARDIAN + 1) {
+        fprintf(
+            stderr,
+            "Błąd restauracji: liczebność grupy musi wynosić od 1 do %d.\n",
+            RESTAURANT_MAX_CHILDREN_PER_GUARDIAN + 1
+        );
+        return 0;
+    }
+
     return shared_memory_change_semaphore(
         memory,
         SHARED_MEMORY_CAPACITY_INDEX,
-        -1,
+        (short)-party_size,
         "Pamięć współdzielona: nie udało się zarezerwować miejsca "
-        "dla klienta."
+        "dla klienta i jego grupy."
     );
 }
 
 int shared_memory_leave_restaurant(
-    SharedMemory *memory
+    SharedMemory *memory,
+    int party_size
 )
 {
+    if (party_size < 1 ||
+        party_size > RESTAURANT_MAX_CHILDREN_PER_GUARDIAN + 1) {
+        fprintf(
+            stderr,
+            "Błąd restauracji: liczebność grupy musi wynosić od 1 do %d.\n",
+            RESTAURANT_MAX_CHILDREN_PER_GUARDIAN + 1
+        );
+        return 0;
+    }
+
     return shared_memory_change_semaphore(
         memory,
         SHARED_MEMORY_CAPACITY_INDEX,
-        1,
+        (short)party_size,
         "Pamięć współdzielona: nie udało się zwolnić miejsca "
-        "dla klienta."
+        "dla klienta i jego grupy."
     );
 }
 
