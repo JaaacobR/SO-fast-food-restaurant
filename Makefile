@@ -1,9 +1,9 @@
 CC := gcc
 
 CPPFLAGS := -D_POSIX_C_SOURCE=200809L -Iinclude
-CFLAGS := -std=c17 -Wall -Wextra -Wpedantic -Werror -g
+CFLAGS := -std=c17 -Wall -Wextra -Wpedantic -Werror -g -pthread
 LDFLAGS :=
-LDLIBS :=
+LDLIBS := -pthread
 
 TARGET := build/fastfood
 SOURCES := $(wildcard src/*.c)

@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
@@ -31,6 +33,17 @@ static volatile sig_atomic_t manager_evacuation_reported = 0;
 static volatile sig_atomic_t manager_signal_error_number = 0;
 static volatile sig_atomic_t manager_registered_child_count = 0;
 static pid_t manager_registered_children[MANAGER_REGISTERED_CHILD_LIMIT];
+
+typedef struct {
+    SharedMemory *memory;
+    const RestaurantConfig *config;
+    pthread_t thread;
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    int stop_requested;
+    int thread_failed;
+    int started;
+} ManagerStatusPanel;
 
 static void manager_signal_handler(int signal_number)
 {
@@ -147,6 +160,417 @@ static const char *container_product_name(
     }
 
     return product_names[container_index];
+}
+
+static void manager_report_thread_error(
+    const char *operation,
+    int error_number,
+    const char *message
+)
+{
+    errno = error_number;
+    error_report_system(operation, message);
+}
+
+static int manager_status_panel_print(
+    const ManagerStatusPanel *panel
+)
+{
+    RestaurantSharedData snapshot;
+    int index;
+
+    if (panel == NULL || panel->memory == NULL ||
+        panel->config == NULL) {
+        fprintf(
+            stderr,
+            "Błąd panelu statusu: nieprawidłowe dane panelu.\n"
+        );
+        return 0;
+    }
+
+    if (!shared_memory_read_snapshot(panel->memory, &snapshot)) {
+        fprintf(
+            stderr,
+            "Panel statusu: nie udało się odczytać wspólnego stanu.\n"
+        );
+        return 0;
+    }
+
+    printf(
+        "\nPanel statusu kierownika (aktualizacja %lu):\n",
+        snapshot.update_number
+    );
+    printf(
+        "  Cykl życia: %s; klienci: %d/%d; zakończeni: %d/%d.\n",
+        lifecycle_state_name(snapshot.status.lifecycle),
+        snapshot.status.customers_inside,
+        panel->config->max_customers,
+        snapshot.status.completed_clients,
+        panel->config->client_count
+    );
+    printf(
+        "  Aktywne kasy: %d; kucharz: %s; logger: %s.\n",
+        snapshot.status.active_cashiers,
+        snapshot.status.active_cook ? "tak" : "nie",
+        snapshot.status.active_logger ? "tak" : "nie"
+    );
+
+    printf("  Kolejki kas: ");
+
+    for (index = 0; index < MAX_CASHIERS; index++) {
+        printf(
+            "%d=%d%s",
+            index + FIRST_CASHIER_NUMBER,
+            snapshot.status.cashier_queue_lengths[index],
+            index + 1 == MAX_CASHIERS ? ".\n" : ", "
+        );
+    }
+
+    printf(
+        "  Łazienki: damska=%d/%d, męska=%d/%d, dostępna=%d/%d.\n",
+        snapshot.status.women_bathroom_inside,
+        RESTAURANT_BATHROOM_WOMEN_CAPACITY,
+        snapshot.status.men_bathroom_inside,
+        RESTAURANT_BATHROOM_MEN_CAPACITY,
+        snapshot.status.accessible_bathroom_inside,
+        RESTAURANT_BATHROOM_ACCESSIBLE_CAPACITY
+    );
+
+    printf("  Pojemniki: ");
+
+    for (index = 0; index < MENU_ITEM_COUNT; index++) {
+        printf(
+            "%s=%d/%d%s",
+            container_product_name(index),
+            snapshot.containers.current_stock[index],
+            snapshot.containers.maximum_capacity[index],
+            index + 1 == MENU_ITEM_COUNT ? ".\n" : ", "
+        );
+    }
+
+    if (!error_flush_stream(
+            stdout,
+            "Panel statusu: nie udało się opróżnić bufora wyjścia."
+        )) {
+        return 0;
+    }
+
+    return 1;
+}
+
+static void *manager_status_panel_thread(void *argument)
+{
+    ManagerStatusPanel *panel = argument;
+
+    if (panel == NULL) {
+        fprintf(
+            stderr,
+            "Błąd panelu statusu: wątek otrzymał puste dane.\n"
+        );
+        return NULL;
+    }
+
+    for (;;) {
+        struct timespec deadline;
+        int mutex_result;
+        int wait_result;
+
+        mutex_result = pthread_mutex_lock(&panel->mutex);
+
+        if (mutex_result != 0) {
+            manager_report_thread_error(
+                "Błąd systemowy pthread_mutex_lock",
+                mutex_result,
+                "Panel statusu: nie udało się zająć muteksu."
+            );
+            panel->thread_failed = 1;
+            return NULL;
+        }
+
+        if (panel->stop_requested) {
+            mutex_result = pthread_mutex_unlock(&panel->mutex);
+
+            if (mutex_result != 0) {
+                manager_report_thread_error(
+                    "Błąd systemowy pthread_mutex_unlock",
+                    mutex_result,
+                    "Panel statusu: nie udało się zwolnić muteksu."
+                );
+                panel->thread_failed = 1;
+            }
+
+            return NULL;
+        }
+
+        errno = 0;
+
+        if (clock_gettime(CLOCK_REALTIME, &deadline) == -1) {
+            int error_number = errno;
+
+            manager_report_thread_error(
+                "Błąd systemowy clock_gettime",
+                error_number,
+                "Panel statusu: nie udało się wyznaczyć czasu oczekiwania."
+            );
+            panel->thread_failed = 1;
+
+            mutex_result = pthread_mutex_unlock(&panel->mutex);
+
+            if (mutex_result != 0) {
+                manager_report_thread_error(
+                    "Błąd systemowy pthread_mutex_unlock",
+                    mutex_result,
+                    "Panel statusu: nie udało się zwolnić muteksu."
+                );
+            }
+
+            return NULL;
+        }
+
+        deadline.tv_sec++;
+
+        wait_result = pthread_cond_timedwait(
+            &panel->condition,
+            &panel->mutex,
+            &deadline
+        );
+
+        mutex_result = pthread_mutex_unlock(&panel->mutex);
+
+        if (mutex_result != 0) {
+            manager_report_thread_error(
+                "Błąd systemowy pthread_mutex_unlock",
+                mutex_result,
+                "Panel statusu: nie udało się zwolnić muteksu."
+            );
+            panel->thread_failed = 1;
+            return NULL;
+        }
+
+        if (wait_result != 0 && wait_result != ETIMEDOUT) {
+            manager_report_thread_error(
+                "Błąd systemowy pthread_cond_timedwait",
+                wait_result,
+                "Panel statusu: oczekiwanie na odświeżenie nie powiodło się."
+            );
+            panel->thread_failed = 1;
+            return NULL;
+        }
+
+        if (wait_result == ETIMEDOUT &&
+            !manager_status_panel_print(panel)) {
+            panel->thread_failed = 1;
+            return NULL;
+        }
+    }
+}
+
+static int manager_status_panel_start(
+    ManagerStatusPanel *panel,
+    SharedMemory *memory,
+    const RestaurantConfig *config
+)
+{
+    int thread_result;
+
+    if (panel == NULL || memory == NULL || config == NULL) {
+        fprintf(
+            stderr,
+            "Błąd panelu statusu: nieprawidłowe dane uruchamiania.\n"
+        );
+        return 0;
+    }
+
+    panel->memory = memory;
+    panel->config = config;
+    panel->stop_requested = 0;
+    panel->thread_failed = 0;
+    panel->started = 0;
+
+    thread_result = pthread_mutex_init(&panel->mutex, NULL);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_mutex_init",
+            thread_result,
+            "Panel statusu: nie udało się utworzyć muteksu."
+        );
+        return 0;
+    }
+
+    thread_result = pthread_cond_init(&panel->condition, NULL);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_cond_init",
+            thread_result,
+            "Panel statusu: nie udało się utworzyć zmiennej warunkowej."
+        );
+
+        thread_result = pthread_mutex_destroy(&panel->mutex);
+
+        if (thread_result != 0) {
+            manager_report_thread_error(
+                "Błąd systemowy pthread_mutex_destroy",
+                thread_result,
+                "Panel statusu: nie udało się usunąć muteksu."
+            );
+        }
+
+        return 0;
+    }
+
+    thread_result = pthread_create(
+        &panel->thread,
+        NULL,
+        manager_status_panel_thread,
+        panel
+    );
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_create",
+            thread_result,
+            "Panel statusu: nie udało się uruchomić wątku."
+        );
+
+        thread_result = pthread_cond_destroy(&panel->condition);
+
+        if (thread_result != 0) {
+            manager_report_thread_error(
+                "Błąd systemowy pthread_cond_destroy",
+                thread_result,
+                "Panel statusu: nie udało się usunąć zmiennej warunkowej."
+            );
+        }
+
+        thread_result = pthread_mutex_destroy(&panel->mutex);
+
+        if (thread_result != 0) {
+            manager_report_thread_error(
+                "Błąd systemowy pthread_mutex_destroy",
+                thread_result,
+                "Panel statusu: nie udało się usunąć muteksu."
+            );
+        }
+
+        return 0;
+    }
+
+    panel->started = 1;
+    return 1;
+}
+
+static int manager_status_panel_stop(
+    ManagerStatusPanel *panel
+)
+{
+    int thread_result;
+    int panel_result = 1;
+    int thread_failed;
+
+    if (panel == NULL || !panel->started) {
+        return 1;
+    }
+
+    thread_result = pthread_mutex_lock(&panel->mutex);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_mutex_lock",
+            thread_result,
+            "Panel statusu: nie udało się zająć muteksu podczas zamykania."
+        );
+        return 0;
+    }
+
+    panel->stop_requested = 1;
+
+    thread_result = pthread_cond_broadcast(&panel->condition);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_cond_broadcast",
+            thread_result,
+            "Panel statusu: nie udało się obudzić wątku."
+        );
+        panel_result = 0;
+    }
+
+    thread_result = pthread_mutex_unlock(&panel->mutex);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_mutex_unlock",
+            thread_result,
+            "Panel statusu: nie udało się zwolnić muteksu podczas zamykania."
+        );
+        panel_result = 0;
+    }
+
+    thread_result = pthread_join(panel->thread, NULL);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_join",
+            thread_result,
+            "Panel statusu: nie udało się dołączyć zakończenia wątku."
+        );
+        return 0;
+    }
+
+    thread_result = pthread_mutex_trylock(&panel->mutex);
+
+    if (thread_result == 0) {
+        thread_failed = panel->thread_failed;
+
+        thread_result = pthread_mutex_unlock(&panel->mutex);
+
+        if (thread_result != 0) {
+            manager_report_thread_error(
+                "Błąd systemowy pthread_mutex_unlock",
+                thread_result,
+                "Panel statusu: nie udało się odczytać stanu wątku."
+            );
+            panel_result = 0;
+        }
+
+        if (thread_failed) {
+            panel_result = 0;
+        }
+    } else {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_mutex_trylock",
+            thread_result,
+            "Panel statusu: nie udało się sprawdzić stanu wątku."
+        );
+        panel_result = 0;
+    }
+
+    thread_result = pthread_cond_destroy(&panel->condition);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_cond_destroy",
+            thread_result,
+            "Panel statusu: nie udało się usunąć zmiennej warunkowej."
+        );
+        panel_result = 0;
+    }
+
+    thread_result = pthread_mutex_destroy(&panel->mutex);
+
+    if (thread_result != 0) {
+        manager_report_thread_error(
+            "Błąd systemowy pthread_mutex_destroy",
+            thread_result,
+            "Panel statusu: nie udało się usunąć muteksu."
+        );
+        panel_result = 0;
+    }
+
+    panel->started = 0;
+    return panel_result;
 }
 
 static int manager_report_state(
@@ -1330,6 +1754,13 @@ int manager_run(
         .message_queue_id = -1,
         .data = NULL
     };
+    ManagerStatusPanel status_panel = {
+        .memory = NULL,
+        .config = NULL,
+        .stop_requested = 0,
+        .thread_failed = 0,
+        .started = 0
+    };
 
     pid_t logger_pid = -1;
     pid_t cook_pid = -1;
@@ -1395,6 +1826,18 @@ int manager_run(
     printf(
         "Kierownik: pamięć współdzielona została utworzona.\n"
     );
+
+    if (!manager_status_panel_start(
+            &status_panel,
+            &shared_memory,
+            config
+        )) {
+        simulation_result = EXIT_FAILURE;
+    } else {
+        printf(
+            "Kierownik: uruchomiono wątek panelu statusu.\n"
+        );
+    }
 
     printf(
         "Kierownik: tworzę FIFO poleceń dla ręcznego sterowania kasami.\n"
@@ -2034,6 +2477,10 @@ int manager_run(
         }
 
         command_fifo_created = 0;
+    }
+
+    if (!manager_status_panel_stop(&status_panel)) {
+        simulation_result = EXIT_FAILURE;
     }
 
     printf(
