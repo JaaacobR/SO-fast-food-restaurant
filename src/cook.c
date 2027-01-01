@@ -61,7 +61,12 @@ int cook_run(const char *program_path)
             stderr,
             "Kucharz: nie udało się odczytać wspólnego stanu restauracji.\n"
         );
-        shared_memory_detach(&shared_memory);
+        if (!shared_memory_detach(&shared_memory)) {
+            fprintf(
+                stderr,
+                "Kucharz: nie udało się odłączyć pamięci po błędzie.\n"
+            );
+        }
         return EXIT_FAILURE;
     }
 

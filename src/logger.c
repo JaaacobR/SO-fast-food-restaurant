@@ -194,7 +194,12 @@ int logger_run(
             stderr,
             "Logger: nie udało się odczytać wspólnego stanu restauracji.\n"
         );
-        shared_memory_detach(&shared_memory);
+        if (!shared_memory_detach(&shared_memory)) {
+            fprintf(
+                stderr,
+                "Logger: nie udało się odłączyć pamięci po błędzie.\n"
+            );
+        }
         return EXIT_FAILURE;
     }
 

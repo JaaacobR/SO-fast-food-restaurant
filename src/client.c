@@ -287,7 +287,13 @@ int client_run(
             "Klient %d: nie udało się odczytać wspólnego stanu restauracji.\n",
             client_number
         );
-        shared_memory_detach(&shared_memory);
+        if (!shared_memory_detach(&shared_memory)) {
+            fprintf(
+                stderr,
+                "Klient %d: nie udało się odłączyć pamięci po błędzie.\n",
+                client_number
+            );
+        }
         return EXIT_FAILURE;
     }
 
@@ -321,7 +327,13 @@ int client_run(
             "Klient %d: nie udało się wejść do restauracji.\n",
             client_number
         );
-        shared_memory_detach(&shared_memory);
+        if (!shared_memory_detach(&shared_memory)) {
+            fprintf(
+                stderr,
+                "Klient %d: nie udało się odłączyć pamięci po błędzie.\n",
+                client_number
+            );
+        }
         return EXIT_FAILURE;
     }
 

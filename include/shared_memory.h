@@ -245,4 +245,8 @@ int shared_memory_remove(
     SharedMemory *memory
 );
 
+int shared_memory_cleanup(
+    SharedMemory *memory
+);
+
 #endif

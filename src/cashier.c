@@ -283,7 +283,13 @@ int cashier_run(
             "Kasa %d: nie udało się odczytać wspólnego stanu restauracji.\n",
             cashier_number
         );
-        shared_memory_detach(&shared_memory);
+        if (!shared_memory_detach(&shared_memory)) {
+            fprintf(
+                stderr,
+                "Kasa %d: nie udało się odłączyć pamięci po błędzie.\n",
+                cashier_number
+            );
+        }
         return EXIT_FAILURE;
     }
 
@@ -313,7 +319,13 @@ int cashier_run(
         );
 
         if (activation_result < 0) {
-            shared_memory_detach(&shared_memory);
+            if (!shared_memory_detach(&shared_memory)) {
+                fprintf(
+                    stderr,
+                    "Kasa %d: nie udało się odłączyć pamięci po błędzie.\n",
+                    cashier_number
+                );
+            }
             return EXIT_FAILURE;
         }
 

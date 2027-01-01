@@ -1531,6 +1531,21 @@ static pid_t manager_start_client(
     );
 }
 
+static int manager_raise_evacuation(void)
+{
+    errno = 0;
+
+    if (raise(SIGTERM) == -1) {
+        error_report_system(
+            "Błąd systemowy raise",
+            "Kierownik: nie udało się uruchomić awaryjnej ewakuacji."
+        );
+        return 0;
+    }
+
+    return 1;
+}
+
 static int manager_wait_for_process(
     pid_t process_id,
     const char *role_name,
@@ -1556,6 +1571,10 @@ static int manager_wait_for_process(
             "Kierownik: nie udało się odebrać zakończenia "
             "procesu potomnego."
         );
+
+        if (!manager_raise_evacuation()) {
+            return 0;
+        }
 
         return 0;
     }
@@ -1625,6 +1644,56 @@ static int manager_wait_for_process(
     );
 
     return 0;
+}
+
+static int manager_cleanup_registered_children(void)
+{
+    int cleanup_result = 1;
+    sig_atomic_t child_count = manager_registered_child_count;
+    int index;
+
+    for (index = 0; index < child_count; index++) {
+        pid_t process_id = manager_registered_children[index];
+        int process_status = 0;
+        pid_t waited_pid;
+
+        if (process_id <= 0) {
+            continue;
+        }
+
+        errno = 0;
+
+        if (kill(process_id, SIGTERM) == -1 && errno != ESRCH) {
+            error_report_system(
+                "Błąd systemowy kill",
+                "Kierownik: nie udało się zakończyć pozostawionego "
+                "procesu potomnego."
+            );
+            cleanup_result = 0;
+        }
+
+        do {
+            errno = 0;
+            waited_pid = waitpid(
+                process_id,
+                &process_status,
+                0
+            );
+        } while (waited_pid == -1 && errno == EINTR);
+
+        if (waited_pid == -1 && errno != ECHILD) {
+            error_report_system(
+                "Błąd systemowy waitpid",
+                "Kierownik: nie udało się odebrać pozostawionego "
+                "procesu potomnego."
+            );
+            cleanup_result = 0;
+        }
+
+        manager_unregister_child(process_id);
+    }
+
+    return cleanup_result;
 }
 
 static int manager_collect_role_output(
@@ -2424,6 +2493,10 @@ int manager_run(
         status.active_logger = 0;
     }
 
+    if (!manager_cleanup_registered_children()) {
+        simulation_result = EXIT_FAILURE;
+    }
+
     if (!manager_report_state(
             &status,
             config,
@@ -2494,11 +2567,7 @@ int manager_run(
         simulation_result = EXIT_FAILURE;
     }
 
-    if (!shared_memory_detach(&shared_memory)) {
-        simulation_result = EXIT_FAILURE;
-    }
-
-    if (!shared_memory_remove(&shared_memory)) {
+    if (!shared_memory_cleanup(&shared_memory)) {
         simulation_result = EXIT_FAILURE;
     }
 

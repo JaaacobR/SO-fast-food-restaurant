@@ -1002,7 +1002,9 @@ int shared_memory_reserve_shortest_cashier(
                 stderr,
                 "Błąd kolejki kas: wykryto nieprawidłową długość kolejki.\n"
             );
-            shared_memory_unlock(memory);
+            if (!shared_memory_unlock(memory)) {
+                return 0;
+            }
             return 0;
         }
 
@@ -1018,7 +1020,9 @@ int shared_memory_reserve_shortest_cashier(
             stderr,
             "Błąd kolejki kas: brak aktywnego stanowiska kasowego.\n"
         );
-        shared_memory_unlock(memory);
+        if (!shared_memory_unlock(memory)) {
+            return 0;
+        }
         return 0;
     }
 
@@ -1088,7 +1092,9 @@ int shared_memory_release_cashier_queue(
             stderr,
             "Błąd kolejki kas: nie można zmniejszyć pustej kolejki.\n"
         );
-        shared_memory_unlock(memory);
+        if (!shared_memory_unlock(memory)) {
+            return 0;
+        }
         return 0;
     }
 
@@ -1161,7 +1167,9 @@ int shared_memory_open_cashier(
             stderr,
             "Błąd kolejki kas: nie można ponownie otworzyć zamykanej kasy.\n"
         );
-        shared_memory_unlock(memory);
+        if (!shared_memory_unlock(memory)) {
+            return 0;
+        }
         return 0;
     }
 
@@ -1537,7 +1545,11 @@ int shared_memory_leave_bathroom(
             stderr,
             "Błąd łazienki: nie można opuścić pustej łazienki.\n"
         );
-        shared_memory_unlock(memory);
+
+        if (!shared_memory_unlock(memory)) {
+            return 0;
+        }
+
         return 0;
     }
 
@@ -1551,13 +1563,17 @@ int shared_memory_detach(
     SharedMemory *memory
 )
 {
-    if (memory == NULL || memory->data == NULL) {
+    if (memory == NULL) {
         fprintf(
             stderr,
-            "Błąd pamięci współdzielonej: nieprawidłowy adres segmentu "
-            "do odłączenia.\n"
+            "Błąd pamięci współdzielonej: brak uchwytu segmentu do "
+            "odłączenia.\n"
         );
         return 0;
+    }
+
+    if (memory->data == NULL) {
+        return 1;
     }
 
     errno = 0;
@@ -1584,7 +1600,9 @@ int shared_memory_remove(
     union shared_memory_semun semaphore_argument;
 
     if (memory == NULL ||
-        (memory->segment_id < 0 && memory->semaphore_id < 0)) {
+        (memory->segment_id < 0 &&
+         memory->semaphore_id < 0 &&
+         memory->message_queue_id < 0)) {
         fprintf(
             stderr,
             "Błąd pamięci współdzielonej: brak IPC do usunięcia.\n"
@@ -1604,11 +1622,15 @@ int shared_memory_remove(
                 IPC_RMID,
                 semaphore_argument
             ) == -1) {
-            error_report_system(
-                "Błąd systemowy semctl",
-                "Pamięć współdzielona: nie udało się usunąć semafora."
-            );
-            removal_result = 0;
+            if (errno == EIDRM || errno == EINVAL) {
+                memory->semaphore_id = -1;
+            } else {
+                error_report_system(
+                    "Błąd systemowy semctl",
+                    "Pamięć współdzielona: nie udało się usunąć semafora."
+                );
+                removal_result = 0;
+            }
         } else {
             memory->semaphore_id = -1;
         }
@@ -1623,12 +1645,16 @@ int shared_memory_remove(
                 IPC_RMID,
                 NULL
             ) == -1) {
-            error_report_system(
-                "Błąd systemowy shmctl",
-                "Pamięć współdzielona: nie udało się oznaczyć segmentu "
-                "do usunięcia."
-            );
-            removal_result = 0;
+            if (errno == EIDRM || errno == EINVAL) {
+                memory->segment_id = -1;
+            } else {
+                error_report_system(
+                    "Błąd systemowy shmctl",
+                    "Pamięć współdzielona: nie udało się oznaczyć segmentu "
+                    "do usunięcia."
+                );
+                removal_result = 0;
+            }
         } else {
             memory->segment_id = -1;
         }
@@ -1643,11 +1669,15 @@ int shared_memory_remove(
                 IPC_RMID,
                 NULL
             ) == -1) {
-            error_report_system(
-                "Błąd systemowy msgctl",
-                "Kolejka komunikatów: nie udało się usunąć kolejki."
-            );
-            removal_result = 0;
+            if (errno == EIDRM || errno == EINVAL) {
+                memory->message_queue_id = -1;
+            } else {
+                error_report_system(
+                    "Błąd systemowy msgctl",
+                    "Kolejka komunikatów: nie udało się usunąć kolejki."
+                );
+                removal_result = 0;
+            }
         } else {
             memory->message_queue_id = -1;
         }
@@ -1662,4 +1692,33 @@ int shared_memory_remove(
     }
 
     return removal_result;
+}
+
+int shared_memory_cleanup(
+    SharedMemory *memory
+)
+{
+    int cleanup_result = 1;
+
+    if (memory == NULL) {
+        fprintf(
+            stderr,
+            "Błąd pamięci współdzielonej: brak uchwytu podczas sprzątania.\n"
+        );
+        return 0;
+    }
+
+    if (!shared_memory_detach(memory)) {
+        cleanup_result = 0;
+    }
+
+    if (memory->segment_id >= 0 ||
+        memory->semaphore_id >= 0 ||
+        memory->message_queue_id >= 0) {
+        if (!shared_memory_remove(memory)) {
+            cleanup_result = 0;
+        }
+    }
+
+    return cleanup_result;
 }
